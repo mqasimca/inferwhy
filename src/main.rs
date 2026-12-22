@@ -1,5 +1,6 @@
 mod engine;
 mod output;
+mod tune;
 use clap::{Args, Parser, Subcommand};
 use inferwhy::Report;
 use serde::Serialize;
@@ -43,6 +44,35 @@ enum Action {
         target: Target,
         #[command(flatten)]
         options: BenchOptions,
+        /// Number of measured requests
+        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=10000))]
+        requests: u32,
+        /// Maximum simultaneous requests
+        #[arg(short='c',long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=128))]
+        concurrency: u32,
+        /// Write a new JSON file, refusing to replace an existing path
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
+    /// Recommend a client concurrency limit from repeated local benchmarks
+    Tune {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        options: BenchOptions,
+        #[command(flatten)]
+        plan: tune::Plan,
+    },
+    /// Fail on a latency or throughput regression in matched saved reports
+    Check {
+        baseline: PathBuf,
+        candidate: PathBuf,
+        /// Allowed increase in either first-output or end-to-end p95 (%)
+        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(0..=10000))]
+        max_latency_increase: u32,
+        /// Allowed decrease in output tokens per second (%)
+        #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u32).range(0..=100))]
+        max_throughput_drop: u32,
     },
     /// Read a single whole-device telemetry sample without contacting a server
     Gpu {
@@ -63,12 +93,6 @@ struct BenchOptions {
     /// Use a specific model ID instead of discovering a single model
     #[arg(long)]
     model: Option<String>,
-    /// Number of measured requests
-    #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=10000))]
-    requests: u32,
-    /// Maximum simultaneous requests
-    #[arg(short='c',long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=128))]
-    concurrency: u32,
     /// Output length cap for each request
     #[arg(long,default_value_t=64,value_parser=clap::value_parser!(u32).range(1..=8192))]
     max_tokens: u32,
@@ -87,9 +111,6 @@ struct BenchOptions {
     /// Skip Prometheus scrapes
     #[arg(long)]
     no_metrics: bool,
-    /// Write a new JSON file, refusing to replace an existing path
-    #[arg(long)]
-    save: Option<PathBuf>,
 }
 
 fn load(path: &Path) -> Result<Report, &'static str> {
@@ -176,7 +197,15 @@ fn show<T: Serialize>(
     }
 }
 
-async fn run(cli: Cli) -> Result<bool, &'static str> {
+fn exit_status(ok: bool) -> ExitCode {
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
     let json = cli.json;
     let report = match cli.action {
         Action::Gpu { gpu } => {
@@ -185,7 +214,7 @@ async fn run(cli: Cli) -> Result<bool, &'static str> {
                 return Err("NVIDIA telemetry unavailable, check driver and device index");
             }
             show(&t, json, || output::gpu(&t))?;
-            return Ok(true);
+            return Ok(ExitCode::SUCCESS);
         }
         Action::Doctor(t) => {
             let client = engine::client(5)?;
@@ -197,14 +226,47 @@ async fn run(cli: Cli) -> Result<bool, &'static str> {
             engine::scrape(&client, t.port, &mut telemetry).await;
             let status = serde_json::json!({"models":models,"telemetry":telemetry});
             show(&status, json, || output::doctor(models, &telemetry))?;
-            return Ok(models > 0);
+            return Ok(exit_status(models > 0));
         }
-        Action::Benchmark { target, options } => {
-            let dest = options.save.clone();
+        Action::Tune {
+            target,
+            options,
+            plan,
+        } => {
+            let result = tune::run(&target, &options, plan).await?;
+            show(&result, json, || result.text())?;
+            return Ok(exit_status(result.recommended_concurrency.is_some()));
+        }
+        Action::Check {
+            baseline,
+            candidate,
+            max_latency_increase,
+            max_throughput_drop,
+        } => {
+            let result = output::check(
+                &load(&baseline)?,
+                &load(&candidate)?,
+                max_latency_increase,
+                max_throughput_drop,
+            )?;
+            show(&result, json, || result.text())?;
+            return Ok(if result.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            });
+        }
+        Action::Benchmark {
+            target,
+            options,
+            requests,
+            concurrency,
+            save: dest,
+        } => {
             if dest.as_ref().is_some_and(|p| p.exists()) {
                 return Err("report already exists, choose a new --save path");
             }
-            let r = engine::run(&target, options).await?;
+            let r = engine::run(&target, &options, requests, concurrency).await?;
             if let Some(path) = dest {
                 save(&path, &r)?;
             }
@@ -219,18 +281,17 @@ async fn run(cli: Cli) -> Result<bool, &'static str> {
             let b = load(&candidate)?;
             let d = output::compare(&a, &b)?;
             show(&d, json, || d.text())?;
-            return Ok(true);
+            return Ok(ExitCode::SUCCESS);
         }
     };
     show(&report, json, || output::report(&report))?;
-    Ok(report.failures.is_empty())
+    Ok(exit_status(report.failures.is_empty()))
 }
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
     match run(Cli::parse()).await {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("inferwhy: {e}");
             ExitCode::FAILURE

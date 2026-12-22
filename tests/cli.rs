@@ -167,3 +167,159 @@ async fn live_loopback_contract() -> Result {
     handle.abort();
     Ok(())
 }
+
+#[test]
+fn regression_exit_codes_and_thresholds() -> Result {
+    use inferwhy::{Report, Workload, stream::Sample, telemetry::Telemetry};
+    let dir = std::env::temp_dir().join(format!("inferwhy-gate-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let base = dir.join("base.json");
+    let candidate = dir.join("candidate.json");
+    let mut report = Report::new(
+        Workload {
+            requests: 20,
+            concurrency: 2,
+            max_tokens: 10,
+            warmup: 1,
+            prompt_repeats: 1,
+        },
+        (0..20)
+            .map(|_| {
+                Ok(Sample {
+                    first_ms: 100.,
+                    elapsed_ms: 200.,
+                    completion_tokens: Some(10),
+                    decode_ms_per_token: None,
+                })
+            })
+            .collect(),
+        4000.,
+        Telemetry::default(),
+    );
+    fs::write(&base, serde_json::to_vec(&report)?)?;
+    let check =
+        |r: &Report, extra: &[&str]| -> std::result::Result<Output, Box<dyn std::error::Error>> {
+            fs::write(&candidate, serde_json::to_vec(r)?)?;
+            Ok(cli()
+                .args(["check", "--json"])
+                .arg(&base)
+                .arg(&candidate)
+                .args(extra)
+                .output()?)
+        };
+    report.first_output_ms.as_mut().ok_or("missing first")?.p95 = 110.;
+    report.end_to_end_ms.as_mut().ok_or("missing end")?.p95 = 220.;
+    report.tokens_per_second = Some(47.5);
+    report.wall_ms = 200000. / 47.5;
+    assert!(check(&report, &[])?.status.success());
+    let out = check(
+        &report,
+        &["--max-latency-increase", "9", "--max-throughput-drop", "4"],
+    )?;
+    assert_eq!(out.status.code(), Some(3));
+    let result: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(result["passed"], false);
+    assert_eq!(
+        result["regressions"],
+        json!(["first-output p95", "end-to-end p95", "tokens/s"])
+    );
+    report.workload.concurrency = 3;
+    assert_eq!(check(&report, &[])?.status.code(), Some(1));
+    report.workload.concurrency = 2;
+    report.output_tokens = None;
+    assert_eq!(check(&report, &[])?.status.code(), Some(1));
+    report.output_tokens = Some(200);
+    report.tokens_per_second = None;
+    assert_eq!(check(&report, &[])?.status.code(), Some(1));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tune_saves_private_reusable_reports_and_enforces_cap() -> Result {
+    let server = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            concat!(include_str!("fixtures/completion.sse"), "\n")
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = socket.local_addr()?.port().to_string();
+    let handle = tokio::spawn(async move { axum::serve(socket, server).await });
+    let dir = std::env::temp_dir().join(format!("inferwhy-tune-{}-{port}", std::process::id()));
+    let tune = || {
+        let mut cmd = cli();
+        cmd.args([
+            "tune",
+            "--levels",
+            "2,1",
+            "--port",
+            &port,
+            "--model",
+            "PRIVATE_MARKER",
+            "--no-gpu",
+            "--no-metrics",
+            "--rounds",
+            "2",
+            "--requests",
+            "2",
+            "--warmup",
+            "0",
+            "--json",
+        ]);
+        cmd
+    };
+    let out = tune().arg("--save-dir").arg(&dir).output()?;
+    private(&out);
+    assert!(out.status.success());
+    let data: Value = serde_json::from_slice(&out.stdout)?;
+    assert!(matches!(
+        data["recommended_concurrency"].as_u64(),
+        Some(1 | 2)
+    ));
+    assert_eq!(fs::read_dir(&dir)?.count(), 4);
+    let saved = dir.join("round-2-c2.json");
+    assert!(cli().arg("report").arg(&saved).output()?.status.success());
+    assert!(!fs::read_to_string(&saved)?.contains("PRIVATE_MARKER"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(dir.metadata()?.permissions().mode() & 0o077, 0);
+        assert_eq!(saved.metadata()?.permissions().mode() & 0o077, 0);
+    }
+    assert!(
+        !tune()
+            .arg("--save-dir")
+            .arg(&dir)
+            .output()?
+            .status
+            .success()
+    );
+    let out = tune().args(["--max-first-ms", "1"]).output()?;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(serde_json::from_slice::<Value>(&out.stdout)?["recommended_concurrency"].is_null());
+    fs::remove_dir_all(dir)?;
+    handle.abort();
+    Ok(())
+}
+
+#[test]
+fn invalid_sweeps_fail_before_contacting_the_server() -> Result {
+    for levels in ["1", "2,2", "1,21"] {
+        let out = cli().args(["tune", "--levels", levels]).output()?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("distinct levels"));
+    }
+    for args in [
+        ["--levels", "0,1"],
+        ["--rounds", "0"],
+        ["--max-first-ms", "0"],
+    ] {
+        assert_eq!(
+            cli().arg("tune").args(args).output()?.status.code(),
+            Some(2)
+        );
+    }
+    Ok(())
+}

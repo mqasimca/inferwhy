@@ -176,6 +176,83 @@ impl Comparison {
     }
 }
 
+#[derive(Serialize)]
+pub struct Check {
+    pub passed: bool,
+    regressions: Vec<&'static str>,
+    max_latency_increase_percent: u32,
+    max_throughput_drop_percent: u32,
+    comparison: Comparison,
+}
+
+impl Check {
+    pub fn text(&self) -> String {
+        let verdict = if self.passed {
+            "PASS".into()
+        } else {
+            format!("FAIL — {}", self.regressions.join(", "))
+        };
+        format!(
+            "{}\n\n{verdict} (latency increase limit {}%, throughput drop limit {}%)",
+            self.comparison.text(),
+            self.max_latency_increase_percent,
+            self.max_throughput_drop_percent
+        )
+    }
+}
+
+pub fn check(a: &Report, b: &Report, latency: u32, drop: u32) -> Result<Check, &'static str> {
+    if a.workload != b.workload {
+        return Err("check requires identical workload settings, including concurrency");
+    }
+    if !a.failures.is_empty() || !b.failures.is_empty() || a.succeeded.min(b.succeeded) < 20 {
+        return Err("check requires at least 20 successful requests per report and no failures");
+    }
+    if a.output_tokens != b.output_tokens || a.output_tokens.is_none_or(|n| n == 0) {
+        return Err("check requires matching nonzero completion token counts");
+    }
+    for r in [a, b] {
+        if r.tokens_per_second.is_none_or(|v| v <= 0.)
+            || r.first_output_ms.as_ref().is_none_or(|d| d.p95 <= 0.)
+            || r.end_to_end_ms.as_ref().is_none_or(|d| d.p95 <= 0.)
+        {
+            return Err("check requires positive latency and token throughput");
+        }
+    }
+    let comparison = compare(a, b)?;
+    let mut regressions = Vec::new();
+    for (name, change, limit) in [
+        (
+            "first-output p95",
+            comparison.first_output_p95_change_percent,
+            latency,
+        ),
+        (
+            "end-to-end p95",
+            comparison.end_to_end_p95_change_percent,
+            latency,
+        ),
+        (
+            "tokens/s",
+            comparison.tokens_per_second_change_percent.map(|x| -x),
+            drop,
+        ),
+    ] {
+        let value = change.ok_or("check requires measurable latency and token throughput")?;
+        // A value exactly at the configured limit can round up after division.
+        if value > f64::from(limit) + 1e-9 {
+            regressions.push(name);
+        }
+    }
+    Ok(Check {
+        passed: regressions.is_empty(),
+        regressions,
+        max_latency_increase_percent: latency,
+        max_throughput_drop_percent: drop,
+        comparison,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

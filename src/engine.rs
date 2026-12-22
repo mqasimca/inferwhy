@@ -111,13 +111,18 @@ pub fn gpu(index: u32) -> Telemetry {
     stats
 }
 
-pub async fn run(target: &Target, b: BenchOptions) -> Result<Report, &'static str> {
-    if b.concurrency > b.requests {
+pub async fn run(
+    target: &Target,
+    b: &BenchOptions,
+    requests: u32,
+    concurrency: u32,
+) -> Result<Report, &'static str> {
+    if concurrency > requests {
         return Err("concurrency must not exceed requests");
     }
     let c = client(b.timeout)?;
-    let model = if let Some(id) = b.model {
-        id
+    let model = if let Some(id) = &b.model {
+        id.clone()
     } else {
         let mut ids = models(&c, target.port).await?;
         if ids.len() != 1 {
@@ -156,15 +161,15 @@ pub async fn run(target: &Target, b: BenchOptions) -> Result<Report, &'static st
     let metrics_client = client(1)?;
     let mut stats = Telemetry::default();
     let mut tasks = JoinSet::new();
-    let mut remaining = b.requests;
-    let mut results = Vec::with_capacity(b.requests as usize);
+    let mut remaining = requests;
+    let mut results = Vec::with_capacity(requests as usize);
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let port = target.port;
     let start = Instant::now();
     let workload = async {
         while remaining > 0 || !tasks.is_empty() {
-            while remaining > 0 && tasks.len() < b.concurrency as usize {
+            while remaining > 0 && tasks.len() < concurrency as usize {
                 let c = c.clone();
                 let body = body.clone();
                 tasks.spawn(async move { request(&c, port, &body).await });
@@ -191,8 +196,8 @@ pub async fn run(target: &Target, b: BenchOptions) -> Result<Report, &'static st
     let wall = start.elapsed().as_secs_f64() * 1000.;
     Ok(Report::new(
         Workload {
-            requests: b.requests,
-            concurrency: b.concurrency,
+            requests,
+            concurrency,
             max_tokens: b.max_tokens,
             warmup: b.warmup,
             prompt_repeats: b.prompt_repeats,
