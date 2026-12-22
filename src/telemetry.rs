@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct Telemetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::counters::Window>,
     pub server_samples: u32,
     pub peak_waiting: Option<u64>,
     pub peak_running: Option<u64>,

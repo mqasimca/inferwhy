@@ -1,4 +1,5 @@
 mod engine;
+mod explain;
 mod output;
 mod tune;
 use clap::{Args, Parser, Subcommand};
@@ -79,6 +80,13 @@ enum Action {
         #[arg(long, default_value_t = 0)]
         gpu: u32,
     },
+    /// Diagnose one saved run, optionally against a lower-concurrency baseline
+    Explain {
+        file: PathBuf,
+        /// Matched workload with fewer simultaneous requests
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+    },
     /// Inspect a saved JSON report offline
     Report { file: PathBuf },
     /// Compare a baseline and candidate without contacting a server
@@ -141,6 +149,12 @@ fn load(path: &Path) -> Result<Report, &'static str> {
         || r.succeeded > r.workload.requests
         || r.failures.values().map(|v| u64::from(*v)).sum::<u64>()
             != u64::from(r.workload.requests - r.succeeded)
+        || r.telemetry.window.as_ref().is_some_and(|w| !w.valid())
+        || r.telemetry.peak_gpu_busy_percent.is_some_and(|n| n > 100)
+        || [r.telemetry.peak_vram_percent, r.telemetry.peak_kv_percent]
+            .into_iter()
+            .flatten()
+            .any(|n| !(0.0..=100.0).contains(&n))
         || r.wall_ms <= 0.
         || (r.succeeded > 0 && (r.first_output_ms.is_none() || r.end_to_end_ms.is_none()))
     {
@@ -271,6 +285,13 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
                 save(&path, &r)?;
             }
             r
+        }
+        Action::Explain { file, baseline } => {
+            let r = load(&file)?;
+            let base = baseline.as_deref().map(load).transpose()?;
+            let diagnosis = explain::diagnose(&r, base.as_ref())?;
+            show(&diagnosis, json, || diagnosis.text())?;
+            return Ok(exit_status(r.failures.is_empty()));
         }
         Action::Report { file } => load(&file)?,
         Action::Compare {

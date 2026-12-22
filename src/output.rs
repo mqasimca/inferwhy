@@ -85,9 +85,9 @@ pub fn report(r: &Report) -> String {
 pub struct Comparison {
     baseline_concurrency: u32,
     candidate_concurrency: u32,
-    first_output_p95_change_percent: Option<f64>,
+    pub first_output_p95_change_percent: Option<f64>,
     end_to_end_p95_change_percent: Option<f64>,
-    tokens_per_second_change_percent: Option<f64>,
+    pub tokens_per_second_change_percent: Option<f64>,
     requests_per_second_change_percent: Option<f64>,
     warnings: Vec<&'static str>,
 }
@@ -96,6 +96,33 @@ fn change(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     let a = a?;
     let n = (b? / a - 1.) * 100.;
     (a > 0. && n.is_finite()).then_some(n)
+}
+
+pub fn matched_load(a: &Report, b: &Report) -> bool {
+    b.workload.concurrency > a.workload.concurrency
+        && a.workload.max_tokens == b.workload.max_tokens
+        && a.workload.prompt_repeats == b.workload.prompt_repeats
+        && a.workload.warmup == b.workload.warmup
+        && a.workload.requests == b.workload.requests
+        && a.output_tokens == b.output_tokens
+        && a.failures.is_empty()
+        && b.failures.is_empty()
+        && a.succeeded.min(b.succeeded) >= 20
+        && a.output_tokens.is_some_and(|n| n > 0)
+        && a.tokens_per_second.is_some_and(|n| n > 0.)
+        && b.tokens_per_second.is_some_and(|n| n > 0.)
+}
+
+pub fn diminishing_returns(
+    a: &Report,
+    b: &Report,
+    first_change: Option<f64>,
+    rate_change: Option<f64>,
+) -> bool {
+    matched_load(a, b)
+        && first_change.is_some_and(|v| v >= 25.)
+        && rate_change.is_some_and(|v| v < 5.)
+        && b.telemetry.peak_waiting.is_some_and(|v| v > 0)
 }
 
 pub fn compare(a: &Report, b: &Report) -> Result<Comparison, &'static str> {
@@ -108,19 +135,7 @@ pub fn compare(a: &Report, b: &Report) -> Result<Comparison, &'static str> {
     );
     let rate_change = change(a.tokens_per_second, b.tokens_per_second);
     let mut warnings = vec![];
-    if b.workload.concurrency > a.workload.concurrency
-        && a.workload.max_tokens == b.workload.max_tokens
-        && a.workload.prompt_repeats == b.workload.prompt_repeats
-        && a.workload.warmup == b.workload.warmup
-        && a.workload.requests == b.workload.requests
-        && a.output_tokens == b.output_tokens
-        && a.failures.is_empty()
-        && b.failures.is_empty()
-        && a.succeeded.min(b.succeeded) >= 20
-        && first_change.is_some_and(|v| v >= 25.)
-        && rate_change.is_some_and(|v| v < 5.)
-        && b.telemetry.peak_waiting.is_some_and(|v| v > 0)
-    {
+    if diminishing_returns(a, b, first_change, rate_change) {
         warnings.push("Queueing observed at higher concurrency with worse p95 latency and little or no throughput gain. Recheck at the lower concurrency before raising the server's parallelism.");
     }
     if a.workload != b.workload {

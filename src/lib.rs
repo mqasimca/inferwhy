@@ -1,4 +1,5 @@
 //! Aggregate measurements from a fixed synthetic streaming chat workload.
+pub mod counters;
 pub mod stream;
 pub mod telemetry;
 

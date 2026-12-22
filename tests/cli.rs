@@ -323,3 +323,135 @@ fn invalid_sweeps_fail_before_contacting_the_server() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn diagnoses_offline_and_requires_evidence_for_recommendations() -> Result {
+    let dir = std::env::temp_dir().join(format!("inferwhy-explain-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let path = dir.join("PRIVATE_MARKER.json");
+    let base = dir.join("baseline.json");
+    let mut r = json!({
+        "schema":1, "workload":{"requests":20,"concurrency":2,"warmup":1,"prompt_repeats":1,"max_tokens":16},
+        "succeeded":20, "failures":{}, "wall_ms":3200, "output_tokens":320,"tokens_per_second":100,
+        "requests_per_second":6.25, "first_output_ms":{"p50":50,"p95":100},
+        "end_to_end_ms":{"p50":150,"p95":200},
+        "telemetry":{"server_samples":8,"gpu_samples":0,"peak_waiting":0},
+        "advice":["PRIVATE_MARKER"]
+    });
+    fs::write(&base, serde_json::to_vec(&r)?)?;
+    let explain =
+        |report: &Value, paired: bool| -> std::result::Result<Output, Box<dyn std::error::Error>> {
+            fs::write(&path, serde_json::to_vec(report)?)?;
+            let mut cmd = cli();
+            cmd.args(["explain", "--json"]).arg(&path);
+            if paired {
+                cmd.arg("--baseline").arg(&base);
+            }
+            let out = cmd.output()?;
+            private(&out);
+            Ok(out)
+        };
+    let old = explain(&r, false)?;
+    assert!(old.status.success());
+    let v: Value = serde_json::from_slice(&old.stdout)?;
+    assert!(v["recommended_concurrency"].is_null());
+    assert!(v["limitations"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(!explain(&r, true)?.status.success());
+
+    r["workload"]["concurrency"] = json!(4);
+    r["first_output_ms"]["p95"] = json!(150);
+    let no_queue = explain(&r, true)?;
+    assert!(no_queue.status.success());
+    assert!(
+        serde_json::from_slice::<Value>(&no_queue.stdout)?["recommended_concurrency"].is_null()
+    );
+    r["telemetry"] = json!({"server_samples":8,"peak_waiting":2,"peak_kv_percent":95,
+        "gpu_samples":8,"peak_vram_percent":97,"peak_gpu_busy_percent":100,
+        "window":{"mean_queue_ms":5,"mean_prefill_ms":8,"mean_decode_ms":70,"preemptions":2,
+        "mean_tokens_per_step":3,"prefix_hit_percent":60}});
+    let out = explain(&r, true)?;
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(v["recommended_concurrency"], 2);
+    assert_eq!(v["throughput_scaling_percent"], 50.);
+    let findings = v["findings"].as_array().ok_or("missing findings")?;
+    for code in [
+        "diminishing_returns",
+        "server_queue",
+        "kv_cache_pressure",
+        "preemptions",
+        "high_vram",
+        "gpu_activity",
+        "prefix_reuse",
+        "batching",
+        "phase_timing",
+    ] {
+        assert!(findings.iter().any(|f| f["code"] == code), "{code}");
+    }
+    for f in findings {
+        for key in ["confidence", "evidence", "limitation", "experiment"] {
+            assert!(f[key].as_str().is_some_and(|s| !s.is_empty()));
+        }
+    }
+    r["telemetry"]["window"]["prefix_hit_percent"] = json!(101);
+    assert!(!explain(&r, false)?.status.success());
+    r["telemetry"]["window"] = Value::Null;
+    r["output_tokens"] = json!(319);
+    assert!(!explain(&r, true)?.status.success());
+    r["succeeded"] = json!(19);
+    r["failures"] = json!({"timeout":1});
+    let failed = explain(&r, false)?;
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("request_failures"));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_counter_window_excludes_warmups_and_strips_labels() -> Result {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    let server = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async { concat!(include_str!("fixtures/completion.sse"), "\n") }
+            }),
+        )
+        .route(
+            "/metrics",
+            get(move || {
+                let n = count.load(Ordering::SeqCst);
+                async move {
+                    format!("vllm:num_preemptions_total{{model_name=\"PRIVATE_MARKER\"}} {n}\n")
+                }
+            }),
+        );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = socket.local_addr()?.port().to_string();
+    let handle = tokio::spawn(async move { axum::serve(socket, server).await });
+    let out = cli()
+        .args([
+            "benchmark",
+            "--json",
+            "--port",
+            &port,
+            "--model",
+            "bench",
+            "--requests",
+            "3",
+            "--warmup",
+            "2",
+            "--no-gpu",
+        ])
+        .output()?;
+    private(&out);
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout)?["telemetry"]["window"]["preemptions"],
+        3
+    );
+    handle.abort();
+    Ok(())
+}

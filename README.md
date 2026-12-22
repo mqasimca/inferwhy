@@ -4,7 +4,7 @@ How many requests can a local LLM serve before users start waiting longer for th
 
 ## Quick start
 
-Build with stable Rust on Linux.
+Download the [Linux x86-64 release and SHA-256 checksum](https://github.com/mqasimca/inferwhy/releases/latest) or build with stable Rust on Linux.
 
 ```sh
 cargo install --locked --path .
@@ -27,6 +27,25 @@ inferwhy report two.json --json
 ```
 
 Use `--port` to change the local port and `benchmark --model ID` to skip discovery when the server lists several models. Use `inferwhy gpu` to inspect the default NVIDIA device or `--gpu 1` to select another. Benchmarking works without GPU telemetry or server metrics. Disable polling with `--no-gpu --no-metrics`.
+
+## Explain a saved run
+
+```sh
+inferwhy explain four.json
+inferwhy explain four.json --baseline two.json --json
+```
+
+This command works offline with schema 1 reports, including older reports without phase counters. Findings include an observation, confidence, a limitation and an experiment. High confidence refers to a recorded measurement. Medium confidence indicates a hypothesis to test. These labels are qualitative.
+
+A single report can show a sampled queue, KV occupancy of at least 90%, device memory use of at least 95%, GPU activity or server preemptions. Peaks can occur at different times. A numeric concurrency recommendation requires a lower-concurrency baseline with otherwise identical workload settings, matching positive completion totals, positive throughput, at least 20 successes per run and no failures. The lower level is suggested for retesting when the higher level shows a queue, first-output p95 rises at least 25% and token throughput increases less than 5%.
+
+The JSON includes the candidate report, paired changes when available, and stable finding codes. The optional `throughput_scaling_percent` divides the throughput ratio by the concurrency ratio and multiplies by 100. It describes scaling relative to a linear increase. GPU efficiency needs additional profiling. Reports containing request failures still produce diagnostics and exit with status 1.
+
+### Reading server timings
+
+For new runs, the client reads [vLLM production metrics](https://docs.vllm.ai/en/stable/usage/metrics/) after warmups and again after timing stops. It subtracts matching counter series and divides the combined histogram sum change by the count change. This weights each observation equally across engines. The optional `telemetry.window` contains server means for queue, prefill and decode, the preemption count, prefix hit percentage by queried token, and mean prompt plus generation tokens per engine step.
+
+Unavailable counters, changed series, observed counter decreases and empty denominators leave the affected value unavailable. The client discards series labels. Two snapshots cannot detect a restart that catches up between samples. Other traffic and delayed server updates can affect the interval. A server mean cannot be subtracted from a client p95 to infer time in another phase.
 
 ## Tune concurrency on vLLM
 
@@ -63,6 +82,25 @@ A local CUDA run with vLLM 0.35.0 and the configuration above completed all 240 
 | 8 | 717.3 | 204.9 ms | 4 |
 
 The tuner selected four. Eight added less than 1% throughput and exceeded the 100 ms limit. These numbers depend on the device, model, short repeated prompt and server settings. They do not predict performance for a different workload.
+
+### Where did the extra latency come from?
+
+A separate v0.3 experiment used the same vLLM configuration and 40 measured requests per level per round. All 240 succeeded.
+
+```sh
+inferwhy tune --port 8000 --levels 4,8 --rounds 3 --warmup 2 \
+  --requests 40 --max-tokens 32 --save-dir phases
+inferwhy explain phases/round-1-c8.json --baseline phases/round-1-c4.json
+```
+
+| Concurrency | Output tokens/s | First-output p95 | Mean queue | Mean prefill | Mean decode |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 696.3 | 20.7 ms | 0.006 ms | 10.9 ms | 165.2 ms |
+| 8 | 710.4 | 201.8 ms | 156.6 ms | 11.1 ms | 168.1 ms |
+
+Each cell is the median of three run-level measurements. The queue grew while prefill and decode stayed close to their previous values. All three paired explanations suggested retesting at four.
+
+I also ran one pair of longer prompt tests with `-c 4 --requests 20 --prompt-repeats 96 --max-tokens 8`. With prefix caching enabled, 95.0% of queried tokens hit and mean prefill took 11.0 ms. With `--no-enable-prefix-caching`, mean prefill took 22.3 ms. No tokens were queried for cache reuse in that run, so its hit rate was unavailable. This repeated prompt favors cache reuse.
 
 ## Check a performance regression
 

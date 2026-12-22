@@ -1,6 +1,7 @@
 use crate::{BenchOptions, Target};
 use inferwhy::{
     Failure, Report, Workload,
+    counters::Snapshot,
     stream::{Sample, Stream},
     telemetry::Telemetry,
 };
@@ -56,19 +57,19 @@ pub async fn models(c: &Client, port: u16) -> Result<Vec<String>, &'static str> 
     Ok(ids)
 }
 
-pub async fn scrape(c: &Client, port: u16, stats: &mut Telemetry) {
-    let Ok(r) = c
+async fn metrics(c: &Client, port: u16) -> Option<String> {
+    let response = c
         .get(format!("http://127.0.0.1:{port}/metrics"))
         .timeout(Duration::from_millis(400))
         .send()
         .await
-    else {
-        return;
-    };
-    if let Some(bytes) = small_body(r).await
-        && let Ok(s) = std::str::from_utf8(&bytes)
-    {
-        stats.scrape(s);
+        .ok()?;
+    String::from_utf8(small_body(response).await?).ok()
+}
+
+pub async fn scrape(c: &Client, port: u16, stats: &mut Telemetry) {
+    if let Some(text) = metrics(c, port).await {
+        stats.scrape(&text);
     }
 }
 
@@ -163,6 +164,13 @@ pub async fn run(
     let mut tasks = JoinSet::new();
     let mut remaining = requests;
     let mut results = Vec::with_capacity(requests as usize);
+    let before = if b.no_metrics {
+        None
+    } else {
+        metrics(&metrics_client, target.port)
+            .await
+            .map(|text| Snapshot::parse(&text))
+    };
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let port = target.port;
@@ -194,6 +202,11 @@ pub async fn run(
     };
     tokio::select! {biased; result=workload=>result?, _=monitor=>unreachable!()}
     let wall = start.elapsed().as_secs_f64() * 1000.;
+    if let Some(before) = before
+        && let Some(text) = metrics(&metrics_client, port).await
+    {
+        stats.window = before.until(&Snapshot::parse(&text));
+    }
     Ok(Report::new(
         Workload {
             requests,
