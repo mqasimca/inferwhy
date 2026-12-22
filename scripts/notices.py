@@ -1,0 +1,23 @@
+"""Collect dependency notices from Cargo's locked Linux build inputs."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+metadata = subprocess.check_output([
+    "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
+    "--filter-platform", "x86_64-unknown-linux-gnu",
+])
+for package in json.loads(metadata)["packages"]:
+    if package["source"] is None:
+        continue
+    root = Path(package["manifest_path"]).parent
+    documents = sorted(path for path in root.iterdir() if path.is_file()
+                       and path.name.startswith(("LICENSE", "COPYING", "NOTICE")))
+    if not documents:
+        sys.exit(f"Missing dependency notices for {package['name']}")
+    print(f"{package['name']} {package['version']}   {package['license']}")
+    for doc in documents:
+        print(f"--- {doc.name} ---")
+        print(doc.read_text(encoding="utf-8"))
+    print()

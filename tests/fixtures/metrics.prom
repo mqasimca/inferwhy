@@ -1,0 +1,6 @@
+# HELP vllm:num_requests_waiting Waiting requests
+vllm:num_requests_waiting{engine="0", model_name="PRIVATE_MARKER"} 2.0
+vllm:num_requests_waiting{engine="1"} 3
+vllm:num_requests_running{engine="1"} 4 12345
+vllm:kv_cache_usage_perc{engine="0"} 0.925
+vllm:kv_cache_usage_perc{engine="1"} 0.4

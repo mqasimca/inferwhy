@@ -1,0 +1,5 @@
+data: {"choices":[{"delta":{"content":"PRIVATE_MARKER"}}]}
+
+data: {"usage":{"completion_tokens":5}}
+
+data: [DONE]

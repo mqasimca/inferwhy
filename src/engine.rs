@@ -1,0 +1,204 @@
+use crate::{BenchOptions, Target};
+use inferwhy::{
+    Failure, Report, Workload,
+    stream::{Sample, Stream},
+    telemetry::Telemetry,
+};
+use nvml_wrapper::Nvml;
+use reqwest::{Client, Response, redirect::Policy};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
+
+pub fn client(timeout: u32) -> Result<Client, &'static str> {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(timeout.into()))
+        .build()
+        .map_err(|_| "cannot create HTTP client")
+}
+
+async fn small_body(mut r: Response) -> Option<Vec<u8>> {
+    if !r.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(b) = r.chunk().await.ok()? {
+        if bytes.len() + b.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+        bytes.extend_from_slice(&b);
+    }
+    Some(bytes)
+}
+
+pub async fn models(c: &Client, port: u16) -> Result<Vec<String>, &'static str> {
+    let msg = "cannot discover local models, check the port and /v1/models or specify --model";
+    let r = c
+        .get(format!("http://127.0.0.1:{port}/v1/models"))
+        .send()
+        .await
+        .map_err(|_| msg)?;
+    let bytes = small_body(r).await.ok_or(msg)?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| msg)?;
+    let ids: Vec<_> = v["data"]
+        .as_array()
+        .ok_or(msg)?
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if ids.is_empty() {
+        return Err(msg);
+    }
+    Ok(ids)
+}
+
+pub async fn scrape(c: &Client, port: u16, stats: &mut Telemetry) {
+    let Ok(r) = c
+        .get(format!("http://127.0.0.1:{port}/metrics"))
+        .timeout(Duration::from_millis(400))
+        .send()
+        .await
+    else {
+        return;
+    };
+    if let Some(bytes) = small_body(r).await
+        && let Ok(s) = std::str::from_utf8(&bytes)
+    {
+        stats.scrape(s);
+    }
+}
+
+fn error(e: reqwest::Error) -> Failure {
+    if e.is_timeout() {
+        Failure::Timeout
+    } else {
+        Failure::Connection
+    }
+}
+
+async fn request(client: &Client, port: u16, body: &Value) -> Result<Sample, Failure> {
+    let start = Instant::now();
+    let mut response = client
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .json(body)
+        .send()
+        .await
+        .map_err(error)?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        429 => return Err(Failure::RateLimit),
+        500..=599 => return Err(Failure::Server),
+        _ => return Err(Failure::Client),
+    }
+    let mut stream = Stream::default();
+    while let Some(chunk) = response.chunk().await.map_err(error)? {
+        if stream.push(&chunk, start.elapsed())? {
+            break;
+        }
+    }
+    stream.finish(start.elapsed())
+}
+
+pub fn gpu(index: u32) -> Telemetry {
+    let mut stats = Telemetry::default();
+    if let Ok(n) = Nvml::init() {
+        stats.gpu(&n, index);
+    }
+    stats
+}
+
+pub async fn run(target: &Target, b: BenchOptions) -> Result<Report, &'static str> {
+    if b.concurrency > b.requests {
+        return Err("concurrency must not exceed requests");
+    }
+    let c = client(b.timeout)?;
+    let model = if let Some(id) = b.model {
+        id
+    } else {
+        let mut ids = models(&c, target.port).await?;
+        if ids.len() != 1 {
+            return Err("multiple models available, select one with --model");
+        }
+        ids.pop().ok_or("no local models")?
+    };
+    let prompt = format!(
+        "{}Count from 1 to 1000 in order, separated by spaces. Output only the numbers.",
+        "The following is a repeatable local performance test. ".repeat(b.prompt_repeats as usize)
+    );
+    let body = json!({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": b.max_tokens,
+        "temperature": 0,
+        "stream": true,
+        "stream_options": {"include_usage": true}
+    });
+    for _ in 0..b.warmup {
+        if let Err(f) = request(&c, target.port, &body).await {
+            return Err(match f {
+                Failure::Timeout => "warmup timed out, try a longer --timeout",
+                Failure::Connection => "warmup connection failed, check --port",
+                Failure::Client => {
+                    "warmup rejected, check model name, context length and stream_options support"
+                }
+                Failure::RateLimit => "warmup rate limited",
+                Failure::Server => "server failed during warmup",
+                _ => "invalid or incomplete streaming response during warmup",
+            });
+        }
+    }
+
+    let nvml = if b.no_gpu { None } else { Nvml::init().ok() };
+    let metrics_client = client(1)?;
+    let mut stats = Telemetry::default();
+    let mut tasks = JoinSet::new();
+    let mut remaining = b.requests;
+    let mut results = Vec::with_capacity(b.requests as usize);
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let port = target.port;
+    let start = Instant::now();
+    let workload = async {
+        while remaining > 0 || !tasks.is_empty() {
+            while remaining > 0 && tasks.len() < b.concurrency as usize {
+                let c = c.clone();
+                let body = body.clone();
+                tasks.spawn(async move { request(&c, port, &body).await });
+                remaining -= 1;
+            }
+            if let Some(result) = tasks.join_next().await {
+                results.push(result.map_err(|_| "request worker stopped")?);
+            }
+        }
+        Ok::<(), &'static str>(())
+    };
+    let monitor = async {
+        loop {
+            tick.tick().await;
+            if let Some(nvml) = &nvml {
+                stats.gpu(nvml, target.gpu);
+            }
+            if !b.no_metrics {
+                scrape(&metrics_client, port, &mut stats).await;
+            }
+        }
+    };
+    tokio::select! {biased; result=workload=>result?, _=monitor=>unreachable!()}
+    let wall = start.elapsed().as_secs_f64() * 1000.;
+    Ok(Report::new(
+        Workload {
+            requests: b.requests,
+            concurrency: b.concurrency,
+            max_tokens: b.max_tokens,
+            warmup: b.warmup,
+            prompt_repeats: b.prompt_repeats,
+        },
+        results,
+        wall,
+        stats,
+    ))
+}
