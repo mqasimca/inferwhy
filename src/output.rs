@@ -49,13 +49,19 @@ pub fn report(r: &Report) -> String {
         w.concurrency,
         r.wall_ms / 1000.
     )];
+    if let Some(s) = r.schedule {
+        rows.push(format!(
+            "Offered load    {} requests/s for {} s",
+            s.requests_per_second, s.duration_seconds
+        ));
+    }
     for (kind, n) in &r.failures {
         rows.push(format!("  {kind:?}   {n}"));
     }
     if r.succeeded > 0 {
         rows.push(format!(
-            "\n{:<22}{:>10}{:>12}",
-            "Latency (ms)", "p50", "p95"
+            "\n{:<22}{:>10}{:>12}{:>12}{:>12}",
+            "Latency (ms)", "p50", "p90", "p95", "p99"
         ));
         for (name, d) in [
             ("First output", &r.first_output_ms),
@@ -63,8 +69,21 @@ pub fn report(r: &Report) -> String {
             ("Decode / token (est.)", &r.decode_ms_per_token),
         ] {
             rows.push(d.as_ref().map_or_else(
-                || format!("{name:<22}{:>10}{:>12}", "n/a", "n/a"),
-                |p| format!("{name:<22}{:>10.2}{:>12.2}", p.p50, p.p95),
+                || {
+                    format!(
+                        "{name:<22}{:>10}{:>12}{:>12}{:>12}",
+                        "n/a", "n/a", "n/a", "n/a"
+                    )
+                },
+                |p| {
+                    format!(
+                        "{name:<22}{:>10.2}{:>12}{:>12.2}{:>12}",
+                        p.p50,
+                        fmt(p.p90, ""),
+                        p.p95,
+                        fmt(p.p99, "")
+                    )
+                },
             ));
         }
         rows.push(format!(
@@ -99,7 +118,8 @@ fn change(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 }
 
 pub fn matched_load(a: &Report, b: &Report) -> bool {
-    b.workload.concurrency > a.workload.concurrency
+    a.schedule == b.schedule
+        && b.workload.concurrency > a.workload.concurrency
         && a.workload.max_tokens == b.workload.max_tokens
         && a.workload.prompt_repeats == b.workload.prompt_repeats
         && a.workload.warmup == b.workload.warmup
@@ -138,7 +158,7 @@ pub fn compare(a: &Report, b: &Report) -> Result<Comparison, &'static str> {
     if diminishing_returns(a, b, first_change, rate_change) {
         warnings.push("Queueing observed at higher concurrency with worse p95 latency and little or no throughput gain. Recheck at the lower concurrency before raising the server's parallelism.");
     }
-    if a.workload != b.workload {
+    if a.workload != b.workload || a.schedule != b.schedule {
         warnings.push(
             "Workload settings differ. Check which parameter changed before interpreting the result.",
         );
@@ -217,7 +237,7 @@ impl Check {
 }
 
 pub fn check(a: &Report, b: &Report, latency: u32, drop: u32) -> Result<Check, &'static str> {
-    if a.workload != b.workload {
+    if a.workload != b.workload || a.schedule != b.schedule {
         return Err("check requires identical workload settings, including concurrency");
     }
     if !a.failures.is_empty() || !b.failures.is_empty() || a.succeeded.min(b.succeeded) < 20 {

@@ -28,6 +28,80 @@ inferwhy report two.json --json
 
 Use `--port` to change the local port and `benchmark --model ID` to skip discovery when the server lists several models. Use `inferwhy gpu` to inspect the default NVIDIA device or `--gpu 1` to select another. Benchmarking works without GPU telemetry or server metrics. Disable polling with `--no-gpu --no-metrics`.
 
+## Sustained load and service objectives
+
+Use `load` to offer a fixed number of requests each second, even when the server slows down. This example schedules 120 arrivals over 30 seconds and allows four requests in flight at once. The thresholds are examples for a short synthetic prompt.
+
+```sh
+inferwhy load --duration 30 --rps 4 -c 4 --max-tokens 16 --warmup 2 \
+  --max-first-ms 150 --max-end-ms 500 --max-p99-ms 600 \
+  --save baseline.json --markdown baseline.md
+```
+
+Repeat after a change to enforce the same absolute objectives and automatically check for regressions. Use new output paths for each run.
+
+```sh
+inferwhy load --duration 30 --rps 4 -c 4 --max-tokens 16 --warmup 2 \
+  --max-first-ms 150 --max-end-ms 500 --max-p99-ms 600 \
+  --baseline baseline.json --save candidate.json --markdown candidate.md --json
+```
+
+The JSON and Markdown reports include the measured values and verdicts even when a target fails. The JSON also includes structured regression details and can be used as a future baseline. Apply different objectives offline with `slo`. Each invocation evaluates only the requested thresholds plus the success requirement.
+
+```sh
+inferwhy slo candidate.json --min-success-pct 99.5 --max-first-ms 150 \
+  --min-tokens-per-second 50 --baseline baseline.json --markdown review.md
+```
+
+### How the workload is measured
+
+- The first arrival is due at the start of the timed interval. Subsequent arrivals use evenly spaced deadlines. The client skips a request when the in-flight cap is full (`at_capacity`) or its entire arrival interval has already expired (`scheduler_miss`). Neither reaches the server. Both count against success.
+- Scheduling stops after `--duration` seconds. Outstanding requests drain up to their individual timeouts. Throughput includes the full scheduled interval and drain. Latency starts at actual dispatch and includes only successful requests. Always check success alongside latency.
+- The limits are 1–3,600 seconds, 1–200 requests/s, up to 100,000 total arrivals and at most 128 concurrent requests. Warmups are serial and excluded. A failed warmup stops the experiment.
+- New runs include nearest-rank p50, p90, p95 and p99. Histogram counts are per bucket, with inclusive upper bounds of 5, 10, 25, 50, 100, 250, 500, 1000, 2500 and 5000 ms, then an overflow bucket. The final bucket counts values above 5000 ms.
+- Fixed-rate reports use schema 2. Fixed-count runs keep schema 1. Older reports remain readable. A missing p99 stays unavailable. Regression checks require identical schedules including timeouts and still enforce the [matched workload requirements](#check-a-performance-regression).
+
+### Pass and fail rules
+
+| Option | Target |
+| --- | --- |
+| `--min-success-pct` | Successful requests divided by all planned arrivals, default 100% |
+| `--max-first-ms` | First-output p95, at least 20 successes |
+| `--max-end-ms` | End-to-end p95, at least 20 successes |
+| `--max-p99-ms` | End-to-end p99, at least 100 successes |
+| `--min-tokens-per-second` | Aggregate output rate from reported completion tokens |
+
+Limits are inclusive. Missing data or insufficient samples fail the requested objective. A p99 based on 100 observations can still be noisy. Use longer runs for deployment decisions.
+
+`load` and `slo` exit with 0 on success, 1 on input or comparison errors, 2 on argument errors, 3 on regression and 4 on a failed objective. An objective failure takes precedence over a regression or an unavailable comparison. Review both sections of the report. With `--baseline`, use `--max-latency-increase` and `--max-throughput-drop` to override the default regression limits of 10% and 5%.
+
+### CI reporting
+
+For a GitHub Actions runner with inferwhy installed and two saved reports available, this step writes the findings to the job summary and preserves the original exit code. Use a fresh Markdown path.
+
+```yaml
+- name: Check inference performance
+  shell: bash
+  run: |
+    status=0
+    inferwhy slo candidate.json --baseline baseline.json --max-first-ms 150 \
+      --markdown review.md || status=$?
+    if test -f review.md; then cat review.md >> "$GITHUB_STEP_SUMMARY"; fi
+    exit "$status"
+```
+
+### Local overload experiment
+
+I ran the commands above on a local CUDA llama.cpp server with two slots, a 4,096-token context and reasoning budget zero. I then changed only the arrival rate to 12 requests/s. Each run used a repeated synthetic prompt for 30 seconds. The success target was 100%, first-output p95 at most 150 ms, end-to-end p95 at most 500 ms and end-to-end p99 at most 600 ms.
+
+| Run | Completed / planned | First p95 | End p95 | End p99 | Tokens/s | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 4 requests/s | 120 / 120 | 103.3 ms | 348.4 ms | 361.1 ms | 63.9 | Pass |
+| 4 requests/s repeat | 120 / 120 | 102.2 ms | 348.2 ms | 350.5 ms | 63.9 | Pass |
+| 12 requests/s | 173 / 360 | 435.6 ms | 699.4 ms | 703.7 ms | 90.7 | Fail |
+
+The repeat passed the regression check. The overload run delivered more tokens per second, but the client skipped 187 arrivals at the four-request cap. All 173 dispatched requests completed. Counting only those requests would have hidden the shortfall. The overload run used a different schedule, so its verdict uses absolute objectives only. These measurements describe this particular workload and device.
+
 ## Explain a saved run
 
 ```sh
@@ -35,7 +109,7 @@ inferwhy explain four.json
 inferwhy explain four.json --baseline two.json --json
 ```
 
-This command works offline with schema 1 reports, including older reports without phase counters. Findings include an observation, confidence, a limitation and an experiment. High confidence refers to a recorded measurement. Medium confidence indicates a hypothesis to test. These labels are qualitative.
+This command works offline with fixed-count and fixed-rate reports, including older reports without phase counters. Findings include an observation, confidence, a limitation and an experiment. High confidence refers to a recorded measurement. Medium confidence indicates a hypothesis to test. These labels are qualitative.
 
 A single report can show a sampled queue, KV occupancy of at least 90%, device memory use of at least 95%, GPU activity or server preemptions. Peaks can occur at different times. A numeric concurrency recommendation requires a lower-concurrency baseline with otherwise identical workload settings, matching positive completion totals, positive throughput, at least 20 successes per run and no failures. The lower level is suggested for retesting when the higher level shows a queue, first-output p95 rises at least 25% and token throughput increases less than 5%.
 
@@ -148,7 +222,7 @@ Each run uses two serial warmups, 20 measured requests and a 32-token output cap
 
 ## Reading the measurements
 
-- The client starts another request as soon as one finishes, up to the concurrency limit. Discovery and warmups are excluded. This workload has no independent arrival rate.
+- `benchmark` and `tune` replace completed requests up to the concurrency limit. `load` uses a fixed arrival schedule. Discovery and warmups are excluded in all three modes.
 - First output starts at request dispatch and ends at the first nonempty content or reasoning delta. Role headers and empty chunks do not count. End-to-end time includes the final SSE `[DONE]` marker. Latency percentiles use nearest rank over successful requests.
 - Aggregate throughput divides successful completion tokens by elapsed wall time, including time spent on failures. Missing `usage.completion_tokens` on any successful request leaves token throughput unavailable. Chunk counts are unreliable token counts.
 - Decode time per token estimates the interval between first and last output divided by completion tokens minus one. Buffering and batching affect this estimate. Single-event streams lack a measurable interval.

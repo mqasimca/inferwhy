@@ -1,6 +1,6 @@
 use crate::{BenchOptions, Target};
 use inferwhy::{
-    Failure, Report, Workload,
+    Failure, Report, Schedule, Workload,
     counters::Snapshot,
     stream::{Sample, Stream},
     telemetry::Telemetry,
@@ -118,7 +118,17 @@ pub async fn run(
     requests: u32,
     concurrency: u32,
 ) -> Result<Report, &'static str> {
-    if concurrency > requests {
+    execute(target, b, requests, concurrency, None).await
+}
+
+pub async fn execute(
+    target: &Target,
+    b: &BenchOptions,
+    requests: u32,
+    concurrency: u32,
+    schedule: Option<Schedule>,
+) -> Result<Report, &'static str> {
+    if schedule.is_none() && concurrency > requests {
         return Err("concurrency must not exceed requests");
     }
     let c = client(b.timeout)?;
@@ -162,7 +172,6 @@ pub async fn run(
     let metrics_client = client(1)?;
     let mut stats = Telemetry::default();
     let mut tasks = JoinSet::new();
-    let mut remaining = requests;
     let mut results = Vec::with_capacity(requests as usize);
     let before = if b.no_metrics {
         None
@@ -176,15 +185,49 @@ pub async fn run(
     let port = target.port;
     let start = Instant::now();
     let workload = async {
+        let spawn = |tasks: &mut JoinSet<_>| {
+            let c = c.clone();
+            let body = body.clone();
+            tasks.spawn(async move { request(&c, port, &body).await });
+        };
+        let stopped = |_| "request worker stopped";
+        if let Some(plan) = schedule {
+            // Deadlines are absolute. Never queue or replay expired arrivals.
+            let deadline = |slot: u32| {
+                tokio::time::Instant::from_std(
+                    start
+                        + Duration::from_secs_f64(
+                            f64::from(slot) / f64::from(plan.requests_per_second),
+                        ),
+                )
+            };
+            for slot in 0..requests {
+                let due = deadline(slot);
+                if tokio::time::Instant::now() < due {
+                    tokio::time::sleep_until(due).await;
+                }
+                while let Some(result) = tasks.try_join_next() {
+                    results.push(result.map_err(stopped)?);
+                }
+                if tokio::time::Instant::now() >= deadline(slot + 1) {
+                    results.push(Err(Failure::SchedulerMiss));
+                } else if tasks.len() >= concurrency as usize {
+                    results.push(Err(Failure::AtCapacity));
+                } else {
+                    spawn(&mut tasks);
+                }
+            }
+            tokio::time::sleep_until(deadline(requests)).await;
+        }
+        // Drain paced work. Closed-loop benchmarks also refill completed slots.
+        let mut remaining = if schedule.is_some() { 0 } else { requests };
         while remaining > 0 || !tasks.is_empty() {
             while remaining > 0 && tasks.len() < concurrency as usize {
-                let c = c.clone();
-                let body = body.clone();
-                tasks.spawn(async move { request(&c, port, &body).await });
+                spawn(&mut tasks);
                 remaining -= 1;
             }
             if let Some(result) = tasks.join_next().await {
-                results.push(result.map_err(|_| "request worker stopped")?);
+                results.push(result.map_err(stopped)?);
             }
         }
         Ok::<(), &'static str>(())
@@ -207,7 +250,7 @@ pub async fn run(
     {
         stats.window = before.until(&Snapshot::parse(&text));
     }
-    Ok(Report::new(
+    let mut report = Report::new(
         Workload {
             requests,
             concurrency,
@@ -218,5 +261,11 @@ pub async fn run(
         results,
         wall,
         stats,
-    ))
+    );
+    if schedule.is_some() {
+        // Older clients must not mistake paced results for fixed-count reports.
+        report.schema = 2;
+    }
+    report.schedule = schedule;
+    Ok(report)
 }

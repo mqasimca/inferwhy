@@ -207,8 +207,8 @@ fn regression_exit_codes_and_thresholds() -> Result {
                 .args(extra)
                 .output()?)
         };
-    report.first_output_ms.as_mut().ok_or("missing first")?.p95 = 110.;
-    report.end_to_end_ms.as_mut().ok_or("missing end")?.p95 = 220.;
+    report.first_output_ms = inferwhy::distribution(vec![110.; 20]);
+    report.end_to_end_ms = inferwhy::distribution(vec![220.; 20]);
     report.tokens_per_second = Some(47.5);
     report.wall_ms = 200000. / 47.5;
     assert!(check(&report, &[])?.status.success());

@@ -1,6 +1,7 @@
 mod engine;
 mod explain;
 mod output;
+mod slo;
 mod tune;
 use clap::{Args, Parser, Subcommand};
 use inferwhy::Report;
@@ -54,6 +55,33 @@ enum Action {
         /// Write a new JSON file, refusing to replace an existing path
         #[arg(long)]
         save: Option<PathBuf>,
+    },
+    /// Run a sustained fixed-rate workload and evaluate service objectives
+    Load {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        options: BenchOptions,
+        /// Duration of scheduled arrivals in seconds
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=3600))]
+        duration: u32,
+        /// Offered requests per second
+        #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=200))]
+        rps: u32,
+        /// In-flight request cap
+        #[arg(short='c',long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=128))]
+        concurrency: u32,
+        /// Write the measurements and verdict to a new JSON file
+        #[arg(long)]
+        save: Option<PathBuf>,
+        #[command(flatten)]
+        policy: slo::Policy,
+    },
+    /// Evaluate saved measurements against service objectives offline
+    Slo {
+        file: PathBuf,
+        #[command(flatten)]
+        policy: slo::Policy,
     },
     /// Recommend a client concurrency limit from repeated local benchmarks
     Tune {
@@ -130,9 +158,17 @@ fn load(path: &Path) -> Result<Report, &'static str> {
         return Err("report exceeds 64 KiB");
     }
     let r: Report = serde_json::from_slice(&bytes).map_err(|_| "invalid report JSON")?;
-    if r.schema != 1
-        || !(1..=10000).contains(&r.workload.requests)
-        || !(1..=r.workload.requests.min(128)).contains(&r.workload.concurrency)
+    let valid_plan = match (r.schema, r.schedule) {
+        (2, Some(plan)) => {
+            plan.planned() == Some(r.workload.requests)
+                && r.wall_ms >= 1000. * f64::from(plan.duration_seconds)
+        }
+        (1, None) => (1..=10000).contains(&r.workload.requests),
+        _ => false,
+    };
+    if !valid_plan
+        || !(1..=128).contains(&r.workload.concurrency)
+        || (r.schedule.is_none() && r.workload.concurrency > r.workload.requests)
         || !(1..=8192).contains(&r.workload.max_tokens)
         || r.workload.prompt_repeats > 512
         || r.workload.warmup > 20
@@ -143,7 +179,20 @@ fn load(path: &Path) -> Result<Report, &'static str> {
         ]
         .into_iter()
         .flatten()
-        .any(|d| d.p50 < 0. || d.p95 < d.p50)
+        .any(|d| {
+            d.p50 < 0.
+                || d.p95 < d.p50
+                || d.p90.is_some_and(|v| v < d.p50 || v > d.p95)
+                || d.p99.is_some_and(|v| v < d.p95)
+        })
+        || [r.first_output_ms.as_ref(), r.end_to_end_ms.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|d| {
+                d.histogram.is_some_and(|counts| {
+                    counts.iter().map(|&n| u64::from(n)).sum::<u64>() != u64::from(r.succeeded)
+                })
+            })
         || r.requests_per_second < 0.
         || r.tokens_per_second.is_some_and(|n| n < 0.)
         || r.succeeded > r.workload.requests
@@ -167,17 +216,24 @@ fn load(path: &Path) -> Result<Report, &'static str> {
 struct Document<'a> {
     #[serde(flatten)]
     data: &'a Report,
+    histogram_upper_bounds_ms: &'static [u32],
     advice: Vec<&'static str>,
 }
 
 fn document(data: &Report) -> Document<'_> {
     Document {
         data,
+        histogram_upper_bounds_ms: &inferwhy::BOUNDS_MS,
         advice: data.advice(),
     }
 }
 
 fn save(path: &Path, r: &Report) -> Result<(), &'static str> {
+    let data = serde_json::to_vec_pretty(&document(r)).map_err(|_| "cannot serialize report")?;
+    write_new(path, &data)
+}
+
+fn write_new(path: &Path, data: &[u8]) -> Result<(), &'static str> {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
@@ -189,8 +245,7 @@ fn save(path: &Path, r: &Report) -> Result<(), &'static str> {
         .create_new(true)
         .open(path)
         .map_err(|_| "cannot create report, use a new writable path")?;
-    let data = serde_json::to_vec_pretty(&document(r)).map_err(|_| "cannot serialize report")?;
-    f.write_all(&data)
+    f.write_all(data)
         .and_then(|_| f.write_all(b"\n"))
         .map_err(|_| "cannot write report")
 }
@@ -241,6 +296,39 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
             let status = serde_json::json!({"models":models,"telemetry":telemetry});
             show(&status, json, || output::doctor(models, &telemetry))?;
             return Ok(exit_status(models > 0));
+        }
+        Action::Load {
+            target,
+            options,
+            duration,
+            rps,
+            concurrency,
+            save,
+            policy,
+        } => {
+            let plan = inferwhy::Schedule {
+                duration_seconds: duration,
+                requests_per_second: rps,
+                timeout_seconds: options.timeout,
+            };
+            let count = plan
+                .planned()
+                .ok_or("limit the run to 100000 scheduled requests")?;
+            if save
+                .as_ref()
+                .is_some_and(|p| p.exists() || Some(p) == policy.markdown.as_ref())
+                || policy.markdown.as_ref().is_some_and(|p| p.exists())
+            {
+                return Err("choose distinct new report paths");
+            }
+            let base = policy.baseline.as_deref().map(load).transpose()?;
+            let r = engine::execute(&target, &options, count, concurrency, Some(plan)).await?;
+            return slo::finish(&r, &policy, base.as_ref(), json, save.as_deref());
+        }
+        Action::Slo { file, policy } => {
+            let r = load(&file)?;
+            let base = policy.baseline.as_deref().map(load).transpose()?;
+            return slo::finish(&r, &policy, base.as_ref(), json, None);
         }
         Action::Tune {
             target,

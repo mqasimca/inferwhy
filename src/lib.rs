@@ -19,6 +19,8 @@ pub enum Failure {
     Protocol,
     Incomplete,
     Empty,
+    AtCapacity,
+    SchedulerMiss,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -32,9 +34,18 @@ pub struct Workload {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Distribution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p90: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p99: Option<f64>,
+    /// Non-cumulative buckets. Last bucket includes everything above 5000 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub histogram: Option<[u32; 11]>,
     pub p50: f64,
     pub p95: f64,
 }
+
+pub const BOUNDS_MS: [u32; 10] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000];
 
 pub fn distribution(mut v: Vec<f64>) -> Option<Distribution> {
     if v.is_empty() {
@@ -42,14 +53,43 @@ pub fn distribution(mut v: Vec<f64>) -> Option<Distribution> {
     }
     v.sort_by(f64::total_cmp);
     let percentile = |p: usize| v[(v.len() * p).div_ceil(100) - 1];
+    let mut counts = [0; 11];
+    for &value in &v {
+        counts[BOUNDS_MS.partition_point(|&upper| f64::from(upper) < value)] += 1;
+    }
     Some(Distribution {
+        p90: Some(percentile(90)),
+        p99: Some(percentile(99)),
+        histogram: Some(counts),
         p50: percentile(50),
         p95: percentile(95),
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub duration_seconds: u32,
+    pub requests_per_second: u32,
+    pub timeout_seconds: u32,
+}
+
+impl Schedule {
+    pub fn planned(self) -> Option<u32> {
+        if !(1..=3600).contains(&self.duration_seconds)
+            || !(1..=200).contains(&self.requests_per_second)
+            || !(1..=3600).contains(&self.timeout_seconds)
+        {
+            return None;
+        }
+        let count = self.duration_seconds * self.requests_per_second;
+        (count <= 100_000).then_some(count)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
     pub schema: u32,
     pub workload: Workload,
     pub succeeded: u32,
@@ -89,6 +129,7 @@ impl Report {
         };
         Self {
             schema: 1,
+            schedule: None,
             workload,
             succeeded,
             failures,
@@ -107,6 +148,12 @@ impl Report {
 
     pub fn advice(&self) -> Vec<&'static str> {
         let mut hints = Vec::new();
+        if self.failures.contains_key(&Failure::AtCapacity) {
+            hints.push("The client skipped arrivals at its in-flight cap. Check the cap and server queue before increasing load.");
+        }
+        if self.failures.contains_key(&Failure::SchedulerMiss) {
+            hints.push("The client missed arrival deadlines. Reduce the offered rate or isolate the load generator.");
+        }
         if !self.failures.is_empty() {
             hints.push("Some requests failed. Resolve errors before comparing latency.");
         }
