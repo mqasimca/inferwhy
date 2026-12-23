@@ -68,6 +68,13 @@ enum Action {
         #[command(flatten)]
         policy: slo::Policy,
     },
+    /// Verify a saved capacity directory offline and render Markdown or JSON
+    CapacityReport {
+        directory: PathBuf,
+        /// Also write Markdown to a new file
+        #[arg(long)]
+        markdown: Option<PathBuf>,
+    },
     /// Find the highest offered rate and smallest cap meeting latency targets
     Capacity {
         #[command(flatten)]
@@ -369,6 +376,10 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
             let base = policy.baseline.as_deref().map(load).transpose()?;
             return slo::finish(&r, &policy, base.as_ref(), json, None);
         }
+        Action::CapacityReport {
+            directory,
+            markdown,
+        } => return capacity::report::run(&directory, markdown.as_deref(), json).await,
         Action::Capacity {
             target,
             options,

@@ -1,11 +1,12 @@
 //! Search a finite grid in recommendation order. A single failed round rules out a pair.
+pub mod report;
 use crate::{BenchOptions, Target, create_sweep_dir, engine, save, show, slo, write_new};
 use clap::Args;
 use inferwhy::{Failure, Schedule};
 use serde::Serialize;
 use std::{collections::BTreeMap, io::IsTerminal, path::PathBuf, process::ExitCode};
 
-#[derive(Args)]
+#[derive(Args, serde::Deserialize)]
 pub struct Plan {
     /// Offered requests per second, highest tested first (up to 16 distinct rates)
     #[arg(long, value_delimiter=',', default_value="1,2,4,8", value_parser=clap::value_parser!(u32).range(1..=200))]
@@ -15,20 +16,31 @@ pub struct Plan {
     levels: Vec<u32>,
     /// Scheduled seconds per round at each pair
     #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=3600))]
+    #[serde(rename = "duration_seconds")]
     duration: u32,
     /// Consecutive passing rounds required per pair
     #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u32).range(1..=9))]
     rounds: u32,
     #[command(flatten)]
+    #[serde(rename = "targets")]
     latency: slo::Latency,
     /// Create a private directory for load reports and capacity.json
     #[arg(long)]
+    #[serde(skip)]
     save_dir: Option<PathBuf>,
 }
 
 impl Plan {
     fn prepare(&mut self) -> Result<(), &'static str> {
         let p = &self.latency;
+        if !(1..=3600).contains(&self.duration)
+            || !(1..=9).contains(&self.rounds)
+            || self.rates.iter().any(|r| !(1..=200).contains(r))
+            || self.levels.iter().any(|c| !(1..=128).contains(c))
+            || [p.max_first_ms, p.max_end_ms, p.max_p99_ms].contains(&Some(0))
+        {
+            return Err("invalid capacity settings");
+        }
         if p.max_first_ms.or(p.max_end_ms).or(p.max_p99_ms).is_none() {
             return Err("specify --max-first-ms, --max-end-ms or --max-p99-ms");
         }
@@ -150,16 +162,10 @@ impl Search<'_> {
     }
 }
 
-pub async fn run(
-    target: &Target,
-    options: &BenchOptions,
-    mut plan: Plan,
-    json: bool,
-) -> Result<ExitCode, &'static str> {
-    plan.prepare()?;
-    if let Some(dir) = &plan.save_dir {
-        create_sweep_dir(dir)?;
-    }
+async fn search(
+    plan: &Plan,
+    mut measure: impl AsyncFnMut(Pair, u32) -> Result<inferwhy::Report, &'static str>,
+) -> Result<Search<'_>, &'static str> {
     let mut search = Search {
         rates: &plan.rates,
         levels: &plan.levels,
@@ -171,36 +177,11 @@ pub async fn run(
         trials: Vec::new(),
     };
     'rates: for &rps in &plan.rates {
-        let schedule = Schedule {
-            duration_seconds: plan.duration,
-            requests_per_second: rps,
-            timeout_seconds: options.timeout,
-        };
-        let scheduled = schedule.planned().ok_or("invalid capacity schedule")?;
         'caps: for &concurrency in &plan.levels {
             let pair = Pair { rps, concurrency };
             for round in 1..=plan.rounds {
-                if !json && std::io::stderr().is_terminal() {
-                    eprintln!(
-                        "Testing {rps} req/s, cap {concurrency}, round {round}/{}",
-                        plan.rounds
-                    );
-                }
-                let r = engine::execute(
-                    target,
-                    options,
-                    scheduled,
-                    concurrency,
-                    Some(schedule),
-                    None,
-                )
-                .await?;
-                if let Some(dir) = &plan.save_dir {
-                    save(
-                        &dir.join(format!("rps-{rps}-c{concurrency}-round-{round}.json")),
-                        &r,
-                    )?;
-                }
+                let r = measure(pair, round).await?;
+                let scheduled = r.workload.requests;
                 let objectives = slo::objectives(&r, &plan.latency, 100., None);
                 let passed = objectives.iter().all(|o| o.passed);
                 search.trials.push(Trial {
@@ -225,6 +206,52 @@ pub async fn run(
             break 'rates;
         }
     }
+    Ok(search)
+}
+
+fn filename(pair: Pair, round: u32) -> String {
+    format!("rps-{}-c{}-round-{round}.json", pair.rps, pair.concurrency)
+}
+
+pub async fn run(
+    target: &Target,
+    options: &BenchOptions,
+    mut plan: Plan,
+    json: bool,
+) -> Result<ExitCode, &'static str> {
+    plan.prepare()?;
+    if let Some(dir) = &plan.save_dir {
+        create_sweep_dir(dir)?;
+    }
+    let search = search(&plan, async |pair, round| {
+        let Pair { rps, concurrency } = pair;
+        let schedule = Schedule {
+            duration_seconds: plan.duration,
+            requests_per_second: rps,
+            timeout_seconds: options.timeout,
+        };
+        let scheduled = schedule.planned().ok_or("invalid capacity schedule")?;
+        if !json && std::io::stderr().is_terminal() {
+            eprintln!(
+                "Testing {rps} req/s, cap {concurrency}, round {round}/{}",
+                plan.rounds
+            );
+        }
+        let r = engine::execute(
+            target,
+            options,
+            scheduled,
+            concurrency,
+            Some(schedule),
+            None,
+        )
+        .await?;
+        if let Some(dir) = &plan.save_dir {
+            save(&dir.join(filename(pair, round)), &r)?;
+        }
+        Ok(r)
+    })
+    .await?;
     if let Some(dir) = &plan.save_dir {
         let data = serde_json::to_vec_pretty(&search).map_err(|_| "cannot serialize search")?;
         write_new(&dir.join("capacity.json"), &data)?;

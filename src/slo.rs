@@ -13,7 +13,7 @@ fn percent(value: &str) -> Result<f64, &'static str> {
         .ok_or("expected a percentage in (0, 100]")
 }
 
-#[derive(Args, Serialize)]
+#[derive(Args, Serialize, serde::Deserialize)]
 pub struct Latency {
     /// Upper limit on first-output p95 in milliseconds
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]

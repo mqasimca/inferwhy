@@ -370,14 +370,26 @@ async fn capacity_rejects_late_failures_and_stops_at_smallest_passing_cap() -> R
             .status
             .success()
     );
+    check_capacity_report(&dir, &r)?;
     let failed = command()
-        .args(["--rates", "20,25", "--levels", "4"])
+        .args(["--rates", "20,25", "--levels", "4", "--save-dir"])
+        .arg(dir.join("failed"))
         .output()?;
     assert_eq!(failed.status.code(), Some(4));
     let r: Value = serde_json::from_slice(&failed.stdout)?;
     assert_eq!(r["recommendation"], Value::Null);
     assert_eq!(r["trials"].as_array().map(Vec::len), Some(2));
     assert_eq!(r["trials"][1]["rps"], 20);
+    let failed_report = cli()
+        .arg("capacity-report")
+        .arg(dir.join("failed"))
+        .arg("--json")
+        .output()?;
+    assert_eq!(failed_report.status.code(), Some(4));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&failed_report.stdout)?["recommendation"],
+        Value::Null
+    );
     fs::remove_dir_all(dir)?;
     handle.abort();
     Ok(())
@@ -388,5 +400,73 @@ fn saved_latency_preserves_the_measured_value() -> Result {
     let observed = 398.31989400000003_f64;
     let stored = serde_json::to_vec(&observed)?;
     assert_eq!(serde_json::from_slice::<f64>(&stored)?, observed);
+    Ok(())
+}
+
+fn check_capacity_report(dir: &std::path::Path, search: &Value) -> Result {
+    let report = || {
+        let mut cmd = cli();
+        cmd.arg("capacity-report").arg(dir);
+        cmd
+    };
+    let md = dir.join("report.md");
+    let generate = || report().args(["--json", "--markdown"]).arg(&md).output();
+    let out = generate()?;
+    assert!(out.status.success());
+    let value: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(value["schema"], "inferwhy.capacity-report.v1");
+    assert_eq!(value["trials"], search["trials"]);
+    assert_eq!(value["recommendation"], search["recommendation"]);
+    assert_eq!(value["rerun_argv"][1], "capacity");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_MARKER"));
+    let body = fs::read_to_string(&md)?;
+    assert!(body.contains("25 requests/s") && body.contains("24/25") && body.contains("n/a"));
+    assert_eq!(report().output()?.stdout, body.as_bytes());
+    assert_eq!(generate()?.status.code(), Some(1));
+    let summary = dir.join("capacity.json");
+    let mut forged = search.clone();
+    forged["recommendation"]["rps"] = json!(20);
+    fs::write(&summary, serde_json::to_vec(&forged)?)?;
+    let invalid = dir.join("invalid.md");
+    assert_eq!(
+        report()
+            .arg("--markdown")
+            .arg(&invalid)
+            .output()?
+            .status
+            .code(),
+        Some(1)
+    );
+    assert!(!invalid.exists());
+    fs::write(summary, serde_json::to_vec(search)?)?;
+    let path = dir.join("rps-25-c6-round-2.json");
+    let mut round: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    round["workload"]["max_tokens"] = json!(2);
+    fs::write(&path, serde_json::to_vec(&round)?)?;
+    assert_eq!(report().output()?.status.code(), Some(1));
+    fs::remove_file(path)?;
+    assert_eq!(report().output()?.status.code(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn offline_capacity_rejects_unbounded_plans() -> Result {
+    let dir =
+        std::env::temp_dir().join(format!("inferwhy-invalid-capacity-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let summary = dir.join("capacity.json");
+    fs::write(
+        &summary,
+        serde_json::to_vec(
+            &json!({"rates":[u32::MAX],"levels":[1],"duration_seconds":u32::MAX,"rounds":2,"targets":{"max_first_ms":1}}),
+        )?,
+    )?;
+    let check = || cli().arg("capacity-report").arg(&dir).output();
+    assert_eq!(check()?.status.code(), Some(1));
+    fs::File::create(&summary)?.set_len(8 * 1024 * 1024 + 1)?;
+    let out = check()?;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("8 MiB"));
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

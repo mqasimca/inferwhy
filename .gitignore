@@ -3,3 +3,5 @@
 *.jsonl
 *.log
 .env*
+!/docs/capacity/grid.json
+!/docs/capacity/extended.json

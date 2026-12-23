@@ -49,6 +49,29 @@ On a two-slot llama.cpp server, the example selected **5 requests/s with a cap o
 
 The recommendation covers the specified rates, caps and workload. Completed requests per second includes drain time and can be lower than the offered rate. Confirm a short search with longer rounds and representative prompt and output lengths.
 
+## Reproduce a capacity report
+
+Why run longer? On the same two-slot llama.cpp server, 5 requests/s with a client cap of 2 passed both six-second rounds. In a 30-second round it skipped one of 150 arrivals. Cap 4 then completed all 300 requests across two 30-second rounds within both latency targets. The longer search tested rates up to 5 requests/s. It did not establish an absolute maximum.
+
+| Study | Human report | Agent input |
+| --- | --- | --- |
+| Six-second rounds | [Read the search](docs/capacity/grid.md) | [JSON](docs/capacity/grid.json) |
+| Thirty-second rounds | [Read the follow-up](docs/capacity/extended.md) | [JSON](docs/capacity/extended.json) |
+
+Generate both formats from a completed `capacity --save-dir` directory made with v0.6 or v0.7. The command runs offline.
+
+```sh
+inferwhy capacity-report capacity-run --markdown study.md --json
+```
+
+With no flags, the command prints Markdown. It reads `capacity.json` (up to 8 MiB) and the required round reports (up to 64 KiB each), checks workload consistency, applies the same objectives and search order as the live command, and compares the reconstructed summary with the saved one. This checks internal consistency. It cannot authenticate the source or reconstruct raw request timings. Keep the original directory for verification. The published examples contain aggregate results only.
+
+### Agent contract
+
+- Check `schema` for `inferwhy.capacity-report.v1`. Exit 0 indicates a passing pair. Exit 4 still produces a report with a null `recommendation`. Exit 1 indicates an input or output error and exit 2 indicates invalid arguments.
+- Read `recommendation.rps`, `recommendation.concurrency`, `at_rate_ceiling` and `trials[].objectives`. Use the objective verdicts for decisions. JSON keeps observed estimates even when there are too few successes to evaluate them.
+- `reporter_version` identifies the renderer. `rerun_argv` reproduces the synthetic workload and search settings. Running it generates traffic. Choose a fresh output directory and confirm the local server, model, hardware, cache and telemetry settings separately. Model identifiers, ports, device identifiers and original paths are omitted.
+
 ## Live dashboard
 
 ![inferwhy displaying rolling latency, two running requests, a waiting request and current GPU measurements](docs/dashboard.png)

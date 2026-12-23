@@ -1,0 +1,300 @@
+{
+  "schema": "inferwhy.capacity-report.v1",
+  "reporter_version": "0.7.0",
+  "workload": {
+    "max_tokens": 16,
+    "prompt_repeats": 1,
+    "warmup": 1,
+    "timeout_seconds": 60
+  },
+  "rerun_argv": [
+    "inferwhy",
+    "capacity",
+    "--rates",
+    "6,5,4",
+    "--levels",
+    "1,2,4",
+    "--duration",
+    "6",
+    "--rounds",
+    "2",
+    "--max-first-ms",
+    "150",
+    "--max-end-ms",
+    "500",
+    "--max-tokens",
+    "16",
+    "--prompt-repeats",
+    "1",
+    "--warmup",
+    "1",
+    "--timeout",
+    "60",
+    "--save-dir",
+    "capacity-repeat"
+  ],
+  "rates": [
+    6,
+    5,
+    4
+  ],
+  "levels": [
+    1,
+    2,
+    4
+  ],
+  "duration_seconds": 6,
+  "rounds": 2,
+  "targets": {
+    "max_first_ms": 150,
+    "max_end_ms": 500,
+    "max_p99_ms": null
+  },
+  "recommendation": {
+    "rps": 5,
+    "concurrency": 2
+  },
+  "at_rate_ceiling": false,
+  "trials": [
+    {
+      "rps": 6,
+      "concurrency": 1,
+      "round": 1,
+      "scheduled": 36,
+      "succeeded": 18,
+      "failures": {
+        "at_capacity": 18
+      },
+      "completed_per_second": 2.9998771315324264,
+      "first_p95_ms": 70.73322999999999,
+      "end_p95_ms": 279.758662,
+      "end_p99_ms": 279.758662,
+      "passed": false,
+      "objectives": [
+        {
+          "metric": "success_pct",
+          "observed": 50.0,
+          "operator": ">=",
+          "target": 100.0,
+          "passed": false,
+          "reason": null
+        },
+        {
+          "metric": "first_p95_ms",
+          "observed": 70.73322999999999,
+          "operator": "<=",
+          "target": 150.0,
+          "passed": false,
+          "reason": "insufficient successes"
+        },
+        {
+          "metric": "end_p95_ms",
+          "observed": 279.758662,
+          "operator": "<=",
+          "target": 500.0,
+          "passed": false,
+          "reason": "insufficient successes"
+        }
+      ]
+    },
+    {
+      "rps": 6,
+      "concurrency": 2,
+      "round": 1,
+      "scheduled": 36,
+      "succeeded": 27,
+      "failures": {
+        "at_capacity": 9
+      },
+      "completed_per_second": 4.393540277837125,
+      "first_p95_ms": 101.923123,
+      "end_p95_ms": 393.42418699999996,
+      "end_p99_ms": 458.936302,
+      "passed": false,
+      "objectives": [
+        {
+          "metric": "success_pct",
+          "observed": 75.0,
+          "operator": ">=",
+          "target": 100.0,
+          "passed": false,
+          "reason": null
+        },
+        {
+          "metric": "first_p95_ms",
+          "observed": 101.923123,
+          "operator": "<=",
+          "target": 150.0,
+          "passed": true,
+          "reason": null
+        },
+        {
+          "metric": "end_p95_ms",
+          "observed": 393.42418699999996,
+          "operator": "<=",
+          "target": 500.0,
+          "passed": true,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "rps": 6,
+      "concurrency": 4,
+      "round": 1,
+      "scheduled": 36,
+      "succeeded": 36,
+      "failures": {},
+      "completed_per_second": 5.568640735524879,
+      "first_p95_ms": 398.31989400000003,
+      "end_p95_ms": 653.235311,
+      "end_p99_ms": 661.716655,
+      "passed": false,
+      "objectives": [
+        {
+          "metric": "success_pct",
+          "observed": 100.0,
+          "operator": ">=",
+          "target": 100.0,
+          "passed": true,
+          "reason": null
+        },
+        {
+          "metric": "first_p95_ms",
+          "observed": 398.31989400000003,
+          "operator": "<=",
+          "target": 150.0,
+          "passed": false,
+          "reason": null
+        },
+        {
+          "metric": "end_p95_ms",
+          "observed": 653.235311,
+          "operator": "<=",
+          "target": 500.0,
+          "passed": false,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "rps": 5,
+      "concurrency": 1,
+      "round": 1,
+      "scheduled": 30,
+      "succeeded": 15,
+      "failures": {
+        "at_capacity": 15
+      },
+      "completed_per_second": 2.49939742985466,
+      "first_p95_ms": 70.388293,
+      "end_p95_ms": 279.402634,
+      "end_p99_ms": 279.402634,
+      "passed": false,
+      "objectives": [
+        {
+          "metric": "success_pct",
+          "observed": 50.0,
+          "operator": ">=",
+          "target": 100.0,
+          "passed": false,
+          "reason": null
+        },
+        {
+          "metric": "first_p95_ms",
+          "observed": 70.388293,
+          "operator": "<=",
+          "target": 150.0,
+          "passed": false,
+          "reason": "insufficient successes"
+        },
+        {
+          "metric": "end_p95_ms",
+          "observed": 279.402634,
+          "operator": "<=",
+          "target": 500.0,
+          "passed": false,
+          "reason": "insufficient successes"
+        }
+      ]
+    },
+    {
+      "rps": 5,
+      "concurrency": 2,
+      "round": 1,
+      "scheduled": 30,
+      "succeeded": 30,
+      "failures": {},
+      "completed_per_second": 4.900999226684238,
+      "first_p95_ms": 104.516226,
+      "end_p95_ms": 363.680344,
+      "end_p99_ms": 375.337466,
+      "passed": true,
+      "objectives": [
+        {
+          "metric": "success_pct",
+          "observed": 100.0,
+          "operator": ">=",
+          "target": 100.0,
+          "passed": true,
+          "reason": null
+        },
+        {
+          "metric": "first_p95_ms",
+          "observed": 104.516226,
+          "operator": "<=",
+          "target": 150.0,
+          "passed": true,
+          "reason": null
+        },
+        {
+          "metric": "end_p95_ms",
+          "observed": 363.680344,
+          "operator": "<=",
+          "target": 500.0,
+          "passed": true,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "rps": 5,
+      "concurrency": 2,
+      "round": 2,
+      "scheduled": 30,
+      "succeeded": 30,
+      "failures": {},
+      "completed_per_second": 4.906982408102824,
+      "first_p95_ms": 104.00703899999999,
+      "end_p95_ms": 363.278957,
+      "end_p99_ms": 364.277801,
+      "passed": true,
+      "objectives": [
+        {
+          "metric": "success_pct",
+          "observed": 100.0,
+          "operator": ">=",
+          "target": 100.0,
+          "passed": true,
+          "reason": null
+        },
+        {
+          "metric": "first_p95_ms",
+          "observed": 104.00703899999999,
+          "operator": "<=",
+          "target": 150.0,
+          "passed": true,
+          "reason": null
+        },
+        {
+          "metric": "end_p95_ms",
+          "observed": 363.278957,
+          "operator": "<=",
+          "target": 500.0,
+          "passed": true,
+          "reason": null
+        }
+      ]
+    }
+  ]
+}
