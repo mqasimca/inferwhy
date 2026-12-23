@@ -81,7 +81,7 @@ fn error(e: reqwest::Error) -> Failure {
     }
 }
 
-async fn request(client: &Client, port: u16, body: &Value) -> Result<Sample, Failure> {
+pub async fn request(client: &Client, port: u16, body: &Value) -> Result<Sample, Failure> {
     let start = Instant::now();
     let mut response = client
         .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
@@ -121,17 +121,22 @@ pub async fn run(
     execute(target, b, requests, concurrency, None, None).await
 }
 
-pub async fn execute(
-    target: &Target,
-    b: &BenchOptions,
-    requests: u32,
-    concurrency: u32,
-    schedule: Option<Schedule>,
-    live: Option<crate::dashboard::Live>,
-) -> Result<Report, &'static str> {
-    if schedule.is_none() && concurrency > requests {
-        return Err("concurrency must not exceed requests");
-    }
+pub fn payload(model: &str, repeats: u32, max_tokens: u32, prefix: &str) -> Value {
+    let prompt = format!(
+        "{prefix}{}Count from 1 to 1000 in order, separated by spaces. Output only the numbers.",
+        "The following is a repeatable local performance test. ".repeat(repeats as usize)
+    );
+    json!({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "stream": true,
+        "stream_options": {"include_usage": true}
+    })
+}
+
+pub async fn prepare(target: &Target, b: &BenchOptions) -> Result<(Client, String), &'static str> {
     let c = client(b.timeout)?;
     let model = if let Some(id) = &b.model {
         id.clone()
@@ -142,18 +147,7 @@ pub async fn execute(
         }
         ids.pop().ok_or("no local models")?
     };
-    let prompt = format!(
-        "{}Count from 1 to 1000 in order, separated by spaces. Output only the numbers.",
-        "The following is a repeatable local performance test. ".repeat(b.prompt_repeats as usize)
-    );
-    let body = json!({
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": b.max_tokens,
-        "temperature": 0,
-        "stream": true,
-        "stream_options": {"include_usage": true}
-    });
+    let body = payload(&model, b.prompt_repeats, b.max_tokens, "");
     for _ in 0..b.warmup {
         if let Err(f) = request(&c, target.port, &body).await {
             return Err(match f {
@@ -169,11 +163,18 @@ pub async fn execute(
         }
     }
 
+    Ok((c, model))
+}
+
+pub async fn monitored<T>(
+    target: &Target,
+    b: &BenchOptions,
+    live: Option<&crate::dashboard::Live>,
+    run: impl AsyncFnOnce(Instant) -> Result<T, &'static str>,
+) -> Result<(T, f64, Telemetry), &'static str> {
     let nvml = if b.no_gpu { None } else { Nvml::init().ok() };
     let metrics_client = client(1)?;
     let mut stats = Telemetry::default();
-    let mut tasks = JoinSet::new();
-    let mut results = Vec::with_capacity(requests as usize);
     let before = if b.no_metrics {
         None
     } else {
@@ -188,7 +189,49 @@ pub async fn execute(
     if let Some(view) = &live {
         view.start(start);
     }
-    let workload = async {
+    let monitor = async {
+        loop {
+            tick.tick().await;
+            let mut current = Telemetry::default();
+            if let Some(nvml) = &nvml {
+                current.gpu(nvml, target.gpu);
+            }
+            if !b.no_metrics {
+                scrape(&metrics_client, port, &mut current).await;
+            }
+            stats.merge_sample(&current);
+            if let Some(view) = &live {
+                view.sample(current);
+            }
+        }
+    };
+    let data = tokio::select! {biased; result=run(start)=>result?, _=monitor=>unreachable!()};
+    let wall = start.elapsed().as_secs_f64() * 1000.;
+    if let Some(before) = before
+        && let Some(text) = metrics(&metrics_client, port).await
+    {
+        stats.window = before.until(&Snapshot::parse(&text));
+    }
+    Ok((data, wall, stats))
+}
+
+pub async fn execute(
+    target: &Target,
+    b: &BenchOptions,
+    requests: u32,
+    concurrency: u32,
+    schedule: Option<Schedule>,
+    live: Option<crate::dashboard::Live>,
+) -> Result<Report, &'static str> {
+    if schedule.is_none() && concurrency > requests {
+        return Err("concurrency must not exceed requests");
+    }
+    let (c, model) = prepare(target, b).await?;
+    let body = payload(&model, b.prompt_repeats, b.max_tokens, "");
+    let port = target.port;
+    let (results, wall, stats) = monitored(target, b, live.as_ref(), async |start| {
+        let mut tasks = JoinSet::new();
+        let mut results = Vec::with_capacity(requests as usize);
         let spawn = |tasks: &mut JoinSet<_>| {
             let c = c.clone();
             let body = body.clone();
@@ -250,31 +293,9 @@ pub async fn execute(
                 results.push(result.map_err(stopped)?);
             }
         }
-        Ok::<(), &'static str>(())
-    };
-    let monitor = async {
-        loop {
-            tick.tick().await;
-            let mut current = Telemetry::default();
-            if let Some(nvml) = &nvml {
-                current.gpu(nvml, target.gpu);
-            }
-            if !b.no_metrics {
-                scrape(&metrics_client, port, &mut current).await;
-            }
-            stats.merge_sample(&current);
-            if let Some(view) = &live {
-                view.sample(current);
-            }
-        }
-    };
-    tokio::select! {biased; result=workload=>result?, _=monitor=>unreachable!()}
-    let wall = start.elapsed().as_secs_f64() * 1000.;
-    if let Some(before) = before
-        && let Some(text) = metrics(&metrics_client, port).await
-    {
-        stats.window = before.until(&Snapshot::parse(&text));
-    }
+        Ok(results)
+    })
+    .await?;
     let mut report = Report::new(
         Workload {
             requests,

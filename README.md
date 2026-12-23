@@ -1,6 +1,6 @@
 # inferwhy
 
-How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline. [Find a sustainable rate](#capacity-planning), [watch a live test](#live-dashboard) or [check service objectives](#sustained-load-and-service-objectives).
+How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline. [Simulate mixed traffic](#simulate-mixed-traffic), [find a sustainable rate](#capacity-planning), [watch a live test](#live-dashboard) or [check service objectives](#sustained-load-and-service-objectives).
 
 ## Quick start
 
@@ -27,6 +27,51 @@ inferwhy report two.json --json
 ```
 
 Use `--port` to change the local port and `benchmark --model ID` to skip discovery when the server lists several models. Use `inferwhy gpu` to inspect the default NVIDIA device or `--gpu 1` to select another. Benchmarking works without GPU telemetry or server metrics. Disable polling with `--no-gpu --no-metrics`.
+
+## Simulate mixed traffic
+
+Preview a workload offline, then send synthetic requests to a local streaming chat server. Use a fresh directory for each run.
+
+```sh
+inferwhy simulate --profile mixed --rps 5 --duration 120 --seed 42 --plan-only --json
+inferwhy simulate --profile mixed --rps 5 --duration 120 --seed 42 --save-dir experiment
+```
+
+The seed controls arrival offsets and request shapes. Separate random streams keep Poisson timing unchanged when switching profiles. Reuse the same binary, seed and settings to reproduce a schedule. Server responses, dispatch delays and cache behavior can vary.
+
+| Profile | Prompt prefix repeats | Output token cap | Probability in mixed |
+| --- | ---: | ---: | ---: |
+| `short` | 1 | 16 | 50% |
+| `long-prompt` | 32 | 16 | 25% |
+| `long-output` | 1 | 64 | 25% |
+
+Each synthetic counting prompt starts with its arrival index to reduce repeated-prefix reuse. The server may stop before the token cap. One serial warmup using the first shape is excluded by default.
+
+- `--arrival poisson` (default) draws exponential gaps with mean 1 / RPS seconds. The request count varies. An empty draw exits before discovery.
+- `--arrival fixed` spaces requests evenly at the specified rate.
+- `--arrival burst` starts at the base rate, triples it, then returns to baseline. Each of the first two phases lasts the whole number of seconds in one third of the duration. Recovery gets the remainder. Choose at least three seconds and allow for the peak load.
+
+The default client cap is four. Arrivals at the cap are skipped. Dispatch more than 10 ms late or beyond the scheduled window counts as a scheduler miss. Outstanding requests drain after the window. The simulator limits both expected and actual arrivals to 100,000. Exit 0 means every arrival succeeded or the preview completed. Exit 1 covers missed arrivals, request failures and operational errors. Use the saved report to distinguish them. Invalid CLI arguments exit 2.
+
+### Reading simulation results
+
+`--save-dir` writes `schedule.json` before discovery and `simulation.json` after measurement, including failed runs that completed. With `--json`, the preview emits `inferwhy.schedule.v1` with microsecond offsets. A live run emits `inferwhy.simulation.v1` with `overall`, `by_class`, `by_phase` and run-wide telemetry. These schemas are separate from fixed-rate `slo` inputs.
+
+Each arrival belongs to one class and one phase based on its scheduled time. Percentiles use successful streams only. Check success counts first. The terminal hides p95 below 20 successes. JSON retains raw estimates, including p99, which needs at least 100 successes for useful interpretation.
+
+On a two-slot llama.cpp server, I tested an 18-second burst at 3 base requests/s with a client cap of four.
+
+```sh
+inferwhy simulate --profile mixed --arrival burst --rps 3 --duration 18 --seed 42 -c 4
+```
+
+| Phase | Offered/s | Completed | Skipped at cap | First output p50 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 3 | 18/18 | 0 | 217 ms |
+| Burst | 9 | 18/54 | 36 | 737 ms |
+| Recovery | 3 | 15/18 | 3 | 550 ms |
+
+The final burst request finished **722 ms** after the rate dropped. `burst_drain_ms` measures this overlap, with zero for requests that finished before the drop and null when no burst request was dispatched. Recovery still missed three arrivals. Drain time alone cannot establish when latency returned to baseline. These short synthetic runs describe this configuration only.
 
 ## Capacity planning
 

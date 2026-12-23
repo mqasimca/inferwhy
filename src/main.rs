@@ -3,6 +3,7 @@ mod dashboard;
 mod engine;
 mod explain;
 mod output;
+mod simulate;
 mod slo;
 mod tune;
 use clap::{Args, Parser, Subcommand};
@@ -58,6 +59,8 @@ enum Action {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+    /// Simulate seeded mixed workloads with fixed, Poisson or burst arrivals
+    Simulate(simulate::Args),
     /// Run a sustained fixed-rate workload and evaluate service objectives
     Load(LoadArgs),
     /// Run a fixed-rate load test with an interactive terminal dashboard
@@ -312,6 +315,7 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
     let json = cli.json;
     let interactive = matches!(cli.action, Action::Dashboard(_));
     let report = match cli.action {
+        Action::Simulate(args) => return simulate::run(args, json).await,
         Action::Gpu { gpu } => {
             let t = engine::gpu(gpu);
             if t.gpu_samples == 0 {
