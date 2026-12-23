@@ -267,7 +267,8 @@ fn create_sweep_dir(path: &Path) -> Result<(), &'static str> {
         use std::os::unix::fs::DirBuilderExt;
         dir.mode(0o700);
     }
-    dir.create(path)
+    dir.recursive(false)
+        .create(path)
         .map_err(|_| "cannot create sweep directory, choose a new writable path")
 }
 
