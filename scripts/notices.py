@@ -15,7 +15,7 @@ for package in json.loads(metadata)["packages"]:
         continue
     root = Path(package["manifest_path"]).parent
     documents = sorted(path for path in root.iterdir() if path.is_file()
-                       and path.name.startswith(("LICENSE", "COPYING", "NOTICE")))
+                       and path.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")))
     if not documents:
         sys.exit(f"Missing dependency notices for {package['name']}")
     print(f"{package['name']} {package['version']}   {package['license']}")
