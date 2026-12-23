@@ -455,3 +455,17 @@ async fn server_counter_window_excludes_warmups_and_strips_labels() -> Result {
     handle.abort();
     Ok(())
 }
+
+#[test]
+fn dashboard_requires_a_terminal_before_sending_load() -> Result {
+    for flag in [None, Some("--json")] {
+        let out = cli()
+            .args(["dashboard", "--port", "1"])
+            .args(flag)
+            .output()?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("interactive"));
+        assert!(out.stdout.is_empty());
+    }
+    Ok(())
+}

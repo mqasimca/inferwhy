@@ -118,7 +118,7 @@ pub async fn run(
     requests: u32,
     concurrency: u32,
 ) -> Result<Report, &'static str> {
-    execute(target, b, requests, concurrency, None).await
+    execute(target, b, requests, concurrency, None, None).await
 }
 
 pub async fn execute(
@@ -127,6 +127,7 @@ pub async fn execute(
     requests: u32,
     concurrency: u32,
     schedule: Option<Schedule>,
+    live: Option<crate::dashboard::Live>,
 ) -> Result<Report, &'static str> {
     if schedule.is_none() && concurrency > requests {
         return Err("concurrency must not exceed requests");
@@ -184,11 +185,24 @@ pub async fn execute(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let port = target.port;
     let start = Instant::now();
+    if let Some(view) = &live {
+        view.start(start);
+    }
     let workload = async {
         let spawn = |tasks: &mut JoinSet<_>| {
             let c = c.clone();
             let body = body.clone();
-            tasks.spawn(async move { request(&c, port, &body).await });
+            let observer = live.clone();
+            if let Some(view) = &observer {
+                view.dispatched();
+            }
+            tasks.spawn(async move {
+                let result = request(&c, port, &body).await;
+                if let Some(view) = observer {
+                    view.finished(&result);
+                }
+                result
+            });
         };
         let stopped = |_| "request worker stopped";
         if let Some(plan) = schedule {
@@ -210,8 +224,14 @@ pub async fn execute(
                     results.push(result.map_err(stopped)?);
                 }
                 if tokio::time::Instant::now() >= deadline(slot + 1) {
+                    if let Some(view) = &live {
+                        view.skipped(Failure::SchedulerMiss);
+                    }
                     results.push(Err(Failure::SchedulerMiss));
                 } else if tasks.len() >= concurrency as usize {
+                    if let Some(view) = &live {
+                        view.skipped(Failure::AtCapacity);
+                    }
                     results.push(Err(Failure::AtCapacity));
                 } else {
                     spawn(&mut tasks);
@@ -235,11 +255,16 @@ pub async fn execute(
     let monitor = async {
         loop {
             tick.tick().await;
+            let mut current = Telemetry::default();
             if let Some(nvml) = &nvml {
-                stats.gpu(nvml, target.gpu);
+                current.gpu(nvml, target.gpu);
             }
             if !b.no_metrics {
-                scrape(&metrics_client, port, &mut stats).await;
+                scrape(&metrics_client, port, &mut current).await;
+            }
+            stats.merge_sample(&current);
+            if let Some(view) = &live {
+                view.sample(current);
             }
         }
     };

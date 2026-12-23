@@ -1,3 +1,4 @@
+mod dashboard;
 mod engine;
 mod explain;
 mod output;
@@ -57,26 +58,9 @@ enum Action {
         save: Option<PathBuf>,
     },
     /// Run a sustained fixed-rate workload and evaluate service objectives
-    Load {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        options: BenchOptions,
-        /// Duration of scheduled arrivals in seconds
-        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=3600))]
-        duration: u32,
-        /// Offered requests per second
-        #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=200))]
-        rps: u32,
-        /// In-flight request cap
-        #[arg(short='c',long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=128))]
-        concurrency: u32,
-        /// Write the measurements and verdict to a new JSON file
-        #[arg(long)]
-        save: Option<PathBuf>,
-        #[command(flatten)]
-        policy: slo::Policy,
-    },
+    Load(LoadArgs),
+    /// Run a fixed-rate load test with an interactive terminal dashboard
+    Dashboard(LoadArgs),
     /// Evaluate saved measurements against service objectives offline
     Slo {
         file: PathBuf,
@@ -122,6 +106,28 @@ enum Action {
         baseline: PathBuf,
         candidate: PathBuf,
     },
+}
+
+#[derive(Args)]
+struct LoadArgs {
+    #[command(flatten)]
+    target: Target,
+    #[command(flatten)]
+    options: BenchOptions,
+    /// Duration of scheduled arrivals in seconds
+    #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=3600))]
+    duration: u32,
+    /// Offered requests per second
+    #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=200))]
+    rps: u32,
+    /// In-flight request cap
+    #[arg(short='c',long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=128))]
+    concurrency: u32,
+    /// Write the measurements and verdict to a new JSON file
+    #[arg(long)]
+    save: Option<PathBuf>,
+    #[command(flatten)]
+    policy: slo::Policy,
 }
 
 #[derive(Args)]
@@ -276,6 +282,7 @@ fn exit_status(ok: bool) -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
     let json = cli.json;
+    let interactive = matches!(cli.action, Action::Dashboard(_));
     let report = match cli.action {
         Action::Gpu { gpu } => {
             let t = engine::gpu(gpu);
@@ -297,15 +304,19 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
             show(&status, json, || output::doctor(models, &telemetry))?;
             return Ok(exit_status(models > 0));
         }
-        Action::Load {
-            target,
-            options,
-            duration,
-            rps,
-            concurrency,
-            save,
-            policy,
-        } => {
+        Action::Dashboard(args) | Action::Load(args) => {
+            if interactive && json {
+                return Err("dashboard is interactive, use load --json or dashboard --save");
+            }
+            let LoadArgs {
+                target,
+                options,
+                duration,
+                rps,
+                concurrency,
+                save,
+                policy,
+            } = args;
             let plan = inferwhy::Schedule {
                 duration_seconds: duration,
                 requests_per_second: rps,
@@ -322,7 +333,14 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
                 return Err("choose distinct new report paths");
             }
             let base = policy.baseline.as_deref().map(load).transpose()?;
-            let r = engine::execute(&target, &options, count, concurrency, Some(plan)).await?;
+            let r = if interactive {
+                let Some(report) = dashboard::run(target, options, plan, concurrency).await? else {
+                    return Ok(ExitCode::from(130));
+                };
+                report
+            } else {
+                engine::execute(&target, &options, count, concurrency, Some(plan), None).await?
+            };
             return slo::finish(&r, &policy, base.as_ref(), json, save.as_deref());
         }
         Action::Slo { file, policy } => {

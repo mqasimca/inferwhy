@@ -131,3 +131,21 @@ fn partial_usage_does_not_count_chunks() {
     assert!(r.tokens_per_second.is_none());
     assert!(r.output_tokens.is_none());
 }
+
+#[test]
+fn merging_live_samples_preserves_run_peaks_and_counts() {
+    let mut total = Telemetry::default();
+    for (busy, queued) in [(98, 0), (51, 4), (21, 0)] {
+        let mut sample = Telemetry {
+            gpu_samples: 1,
+            peak_gpu_busy_percent: Some(busy),
+            ..Telemetry::default()
+        };
+        sample.scrape(&format!("llamacpp:requests_deferred {queued}"));
+        total.merge_sample(&sample);
+    }
+    total.merge_sample(&Telemetry::default());
+    assert_eq!((total.server_samples, total.gpu_samples), (3, 3));
+    assert_eq!(total.peak_gpu_busy_percent, Some(98));
+    assert_eq!(total.peak_waiting, Some(4));
+}

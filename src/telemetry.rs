@@ -22,6 +22,27 @@ fn peak<T: PartialOrd>(v: &mut Option<T>, n: T) {
 }
 
 impl Telemetry {
+    /// Merge one polling interval into run-wide peaks. Counter deltas are
+    /// measured separately at the boundaries of the run.
+    pub fn merge_sample(&mut self, sample: &Self) {
+        self.server_samples += sample.server_samples;
+        self.gpu_samples += sample.gpu_samples;
+        fn merge<T: PartialOrd>(dst: &mut Option<T>, src: Option<T>) {
+            if let Some(value) = src {
+                peak(dst, value);
+            }
+        }
+        merge(&mut self.peak_waiting, sample.peak_waiting);
+        merge(&mut self.peak_running, sample.peak_running);
+        merge(&mut self.peak_kv_percent, sample.peak_kv_percent);
+        merge(
+            &mut self.peak_gpu_busy_percent,
+            sample.peak_gpu_busy_percent,
+        );
+        merge(&mut self.peak_vram_percent, sample.peak_vram_percent);
+        merge(&mut self.peak_power_w, sample.peak_power_w);
+    }
+
     // Sum queue gauges across engines within a scrape. Cache pressure uses
     // the most occupied engine, since the ratios are not additive.
     pub fn scrape(&mut self, text: &str) {

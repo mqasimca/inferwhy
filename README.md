@@ -1,6 +1,6 @@
 # inferwhy
 
-How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline.
+How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline. [Watch a live test](#live-dashboard) or [check service objectives](#sustained-load-and-service-objectives).
 
 ## Quick start
 
@@ -27,6 +27,31 @@ inferwhy report two.json --json
 ```
 
 Use `--port` to change the local port and `benchmark --model ID` to skip discovery when the server lists several models. Use `inferwhy gpu` to inspect the default NVIDIA device or `--gpu 1` to select another. Benchmarking works without GPU telemetry or server metrics. Disable polling with `--no-gpu --no-metrics`.
+
+## Live dashboard
+
+![inferwhy displaying rolling latency, two running requests, a waiting request and current GPU measurements](docs/dashboard.png)
+
+Start a local streaming chat server, then run this command in an interactive terminal. **The dashboard sends synthetic requests** at a fixed rate. It uses the same workload, concurrency cap, timeout, warmups, service objectives and final report as `load`.
+
+```sh
+inferwhy dashboard --port 8080 --duration 30 --rps 4 -c 4 --max-tokens 16 \
+  --max-first-ms 150 --save live.json --markdown live.md
+```
+
+| Key | Action |
+| --- | --- |
+| `p` or Tab | Cycle p95, p99 and p50 on both latency charts |
+| Space | Freeze or resume the view while the workload continues |
+| `q`, Esc or Ctrl+C | Cancel the client run, restore the terminal and exit 130 without writing reports |
+
+The display refreshes about four times per second. Charts share a 20-second time range. The colored lines show rolling percentiles for the latest 100 successful streams, or fewer while the window fills. Dots show the latest completion in each refresh interval. Early p99 estimates are noisy. The final service verdict uses the full run.
+
+The queue chart preserves the highest sampled waiting count in each time column. Server labels and whole-device GPU readings show current samples. Missing or stale readings display as `n/a`. Output tokens/s is the running average since measurement began. Skipped arrivals include client cap and scheduling misses. Errors count failed dispatched requests.
+
+Live hints flag queues, recent errors, client overload, KV occupancy of at least 90% and device memory use of at least 95%. Other clients and GPU workloads can affect these readings. Use `inferwhy explain live.json` after completion to inspect the evidence. In the screenshot, a local two-slot llama.cpp server had a waiting request and the client had recently reached its cap.
+
+The full view needs 76 columns and 22 rows. Smaller terminals get a compact summary. For pipes or CI, use `inferwhy load --json`. Use new paths for each report.
 
 ## Sustained load and service objectives
 
