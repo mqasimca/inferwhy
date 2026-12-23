@@ -12,10 +12,14 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 
 pub fn client(timeout: u32) -> Result<Client, &'static str> {
+    timed_client(Duration::from_secs(timeout.into()))
+}
+
+pub fn timed_client(timeout: Duration) -> Result<Client, &'static str> {
     Client::builder()
         .no_proxy()
         .redirect(Policy::none())
-        .timeout(Duration::from_secs(timeout.into()))
+        .timeout(timeout)
         .build()
         .map_err(|_| "cannot create HTTP client")
 }

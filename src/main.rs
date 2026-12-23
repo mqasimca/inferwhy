@@ -3,6 +3,7 @@ mod dashboard;
 mod engine;
 mod explain;
 mod output;
+mod resilience;
 mod simulate;
 mod slo;
 mod tune;
@@ -59,6 +60,8 @@ enum Action {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+    /// Test client failure detection and recovery against a temporary loopback server
+    Resilience(resilience::Args),
     /// Simulate seeded mixed workloads with fixed, Poisson or burst arrivals
     Simulate(simulate::Args),
     /// Run a sustained fixed-rate workload and evaluate service objectives
@@ -315,6 +318,7 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
     let json = cli.json;
     let interactive = matches!(cli.action, Action::Dashboard(_));
     let report = match cli.action {
+        Action::Resilience(args) => return resilience::run(args, json).await,
         Action::Simulate(args) => return simulate::run(args, json).await,
         Action::Gpu { gpu } => {
             let t = engine::gpu(gpu);

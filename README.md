@@ -10,7 +10,9 @@ Download the [Linux x86-64 release and SHA-256 checksum](https://github.com/mqas
 cargo install --locked --path .
 ```
 
-Start a local server that supports streaming chat completions. For example, with llama.cpp and a compatible GGUF model, run the following in a separate terminal.
+To [test client resilience](#test-client-resilience) without a model, run `inferwhy resilience`.
+
+For benchmarks, start a local server that supports streaming chat completions. For example, with llama.cpp and a compatible GGUF model, run the following in a separate terminal.
 
 ```sh
 llama-server -m /path/to/model.gguf --host 127.0.0.1 --port 8080 --parallel 2 --metrics
@@ -27,6 +29,41 @@ inferwhy report two.json --json
 ```
 
 Use `--port` to change the local port and `benchmark --model ID` to skip discovery when the server lists several models. Use `inferwhy gpu` to inspect the default NVIDIA device or `--gpu 1` to select another. Benchmarking works without GPU telemetry or server metrics. Disable polling with `--no-gpu --no-metrics`.
+
+## Test client resilience
+
+Run a failure drill without a model or GPU.
+
+```sh
+inferwhy resilience
+inferwhy resilience --fault interrupted,rate-limit --failures 2 \
+  --recovery-probes 3 --interval-ms 50 --max-recovery-ms 500 \
+  --json --save drill.json
+```
+
+The command starts a temporary HTTP server on an automatically assigned `127.0.0.1` port. It uses the same HTTP client and streaming parser as the benchmarks. No requests go to your inference server. These timings describe the client and the synthetic test conditions. They cannot predict how long a production service takes to recover.
+
+Each scenario starts with a healthy stream, injects two consecutive failures by default, then sends three fresh probes. The client must receive a complete stream for the baseline and every recovery probe. The fixture must receive each injected request and the client must classify the fault correctly.
+
+| `--fault` | Injected behavior | Expected JSON failure |
+| --- | --- | --- |
+| `timeout` | Withhold the response beyond the request timeout | `timeout` |
+| `rate-limit` | HTTP 429 | `rate_limit` |
+| `interrupted` | Send a content event and end the stream without `[DONE]` | `incomplete` |
+| `server-error` | HTTP 503 | `server` |
+
+The clock starts when the final injected request finishes. It includes the wait before each probe. With the defaults, the three waits alone take 150 ms. `first_success_ms` measures time to the first healthy completion. `confirmed_ms` measures time to the last required completion and stays null if any recovery probe failed. `--max-recovery-ms` checks the unrounded confirmation time.
+
+To see why both metrics matter, delay the first recovery response beyond the per-request timeout.
+
+```sh
+inferwhy resilience --fault server-error --timeout-ms 200 \
+  --restore-delay-ms 500 --interval-ms 0 --json
+```
+
+The first recovery probe times out. Later probes can succeed, but the missed probe still fails the drill. Expect exit 4 and `recovery_failed`.
+
+For automation, read `schema` (`inferwhy.resilience.v1`), `passed` and `scenarios[].reason`. Possible failure reasons are `baseline_failed`, `fault_mismatch`, `recovery_failed` and `recovery_too_slow`. Exit 0 means every scenario passed, 4 indicates a failed drill, 1 indicates a setup or output error, and 2 indicates invalid CLI arguments. `--save` writes a new JSON file even when a completed drill fails.
 
 ## Simulate mixed traffic
 
