@@ -228,6 +228,25 @@ pub async fn monitored<T>(
     Ok((data, wall, stats))
 }
 
+// Keep the absolute deadline even if the worker starts late. Windows reactor
+// timers can overshoot the simulator's 10 ms window, so use the OS sleep
+// primitive on a blocking worker without stalling the HTTP or metrics tasks.
+pub async fn wait_for_arrival(due: Instant) -> Result<(), &'static str> {
+    if due <= Instant::now() {
+        return Ok(());
+    }
+    if cfg!(windows) {
+        tokio::task::spawn_blocking(move || {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        })
+        .await
+        .map_err(|_| "arrival timer stopped")?;
+    } else {
+        tokio::time::sleep_until(due.into()).await;
+    }
+    Ok(())
+}
+
 pub async fn execute(
     target: &Target,
     b: &BenchOptions,
@@ -264,22 +283,15 @@ pub async fn execute(
         if let Some(plan) = schedule {
             // Deadlines are absolute. Never queue or replay expired arrivals.
             let deadline = |slot: u32| {
-                tokio::time::Instant::from_std(
-                    start
-                        + Duration::from_secs_f64(
-                            f64::from(slot) / f64::from(plan.requests_per_second),
-                        ),
-                )
+                start
+                    + Duration::from_secs_f64(f64::from(slot) / f64::from(plan.requests_per_second))
             };
             for slot in 0..requests {
-                let due = deadline(slot);
-                if tokio::time::Instant::now() < due {
-                    tokio::time::sleep_until(due).await;
-                }
+                wait_for_arrival(deadline(slot)).await?;
                 while let Some(result) = tasks.try_join_next() {
                     results.push(result.map_err(stopped)?);
                 }
-                if tokio::time::Instant::now() >= deadline(slot + 1) {
+                if Instant::now() >= deadline(slot + 1) {
                     if let Some(view) = &live {
                         view.skipped(Failure::SchedulerMiss);
                     }
@@ -293,7 +305,7 @@ pub async fn execute(
                     spawn(&mut tasks);
                 }
             }
-            tokio::time::sleep_until(deadline(requests)).await;
+            wait_for_arrival(deadline(requests)).await?;
         }
         // Drain paced work. Closed-loop benchmarks also refill completed slots.
         let mut remaining = if schedule.is_some() { 0 } else { requests };

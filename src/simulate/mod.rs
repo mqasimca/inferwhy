@@ -67,9 +67,7 @@ async fn dispatch(
     let stopped = |_| "simulation worker stopped";
     for (i, &event) in events.iter().enumerate() {
         let due = Duration::from_micros(event.offset_us);
-        if start.elapsed() < due {
-            tokio::time::sleep_until((start + due).into()).await;
-        }
+        engine::wait_for_arrival(start + due).await?;
         while let Some(item) = tasks.try_join_next() {
             results.push(item.map_err(stopped)?);
         }
@@ -105,7 +103,7 @@ async fn dispatch(
             finished: now,
         });
     }
-    tokio::time::sleep_until((start + end).into()).await;
+    engine::wait_for_arrival(start + end).await?;
     while let Some(item) = tasks.join_next().await {
         results.push(item.map_err(stopped)?);
     }
