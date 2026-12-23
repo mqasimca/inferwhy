@@ -13,20 +13,26 @@ fn percent(value: &str) -> Result<f64, &'static str> {
         .ok_or("expected a percentage in (0, 100]")
 }
 
+#[derive(Args, Serialize)]
+pub struct Latency {
+    /// Upper limit on first-output p95 in milliseconds
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    pub max_first_ms: Option<u32>,
+    /// Upper limit on end-to-end p95 in milliseconds
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    pub max_end_ms: Option<u32>,
+    /// Upper limit on end-to-end p99 in milliseconds
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    pub max_p99_ms: Option<u32>,
+}
+
 #[derive(Args)]
 pub struct Policy {
     /// Minimum successful percentage of all planned arrivals
     #[arg(long,default_value="100",value_parser=percent)]
     min_success_pct: f64,
-    /// Upper limit on first-output p95 in milliseconds
-    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
-    max_first_ms: Option<u32>,
-    /// Upper limit on end-to-end p95 in milliseconds
-    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
-    max_end_ms: Option<u32>,
-    /// Upper limit on end-to-end p99 in milliseconds
-    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
-    max_p99_ms: Option<u32>,
+    #[command(flatten)]
+    latency: Latency,
     /// Minimum aggregate output tokens per second
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     min_tokens_per_second: Option<u32>,
@@ -45,13 +51,13 @@ pub struct Policy {
 }
 
 #[derive(Serialize)]
-struct Objective {
-    metric: &'static str,
+pub struct Objective {
+    pub metric: &'static str,
     observed: Option<f64>,
     operator: &'static str,
     target: f64,
-    passed: bool,
-    reason: Option<&'static str>,
+    pub passed: bool,
+    pub reason: Option<&'static str>,
 }
 
 impl Objective {
@@ -93,44 +99,7 @@ struct Evaluation<'a> {
 }
 
 fn assess<'a>(r: &'a Report, p: &Policy, baseline: Option<&Report>) -> Evaluation<'a> {
-    let success = 100. * f64::from(r.succeeded) / f64::from(r.workload.requests);
-    let mut objectives = vec![Objective::new(
-        "success_pct",
-        Some(success),
-        true,
-        p.min_success_pct,
-        true,
-    )];
-    let end = r.end_to_end_ms.as_ref();
-    for (metric, value, limit, count) in [
-        (
-            "first_p95_ms",
-            r.first_output_ms.as_ref().map(|d| d.p95),
-            p.max_first_ms,
-            20,
-        ),
-        ("end_p95_ms", end.map(|d| d.p95), p.max_end_ms, 20),
-        ("end_p99_ms", end.and_then(|d| d.p99), p.max_p99_ms, 100),
-    ] {
-        if let Some(limit) = limit {
-            objectives.push(Objective::new(
-                metric,
-                value,
-                false,
-                f64::from(limit),
-                r.succeeded >= count,
-            ));
-        }
-    }
-    if let Some(limit) = p.min_tokens_per_second {
-        objectives.push(Objective::new(
-            "tokens_per_second",
-            r.tokens_per_second,
-            true,
-            f64::from(limit),
-            true,
-        ));
-    }
+    let objectives = objectives(r, &p.latency, p.min_success_pct, p.min_tokens_per_second);
     let (regression, comparison_error) = match baseline.map(|b| {
         output::check(
             b,
@@ -259,4 +228,51 @@ pub fn finish(
         format!("{}\n\n{}", output::report(report), evaluation.summary())
     })?;
     Ok(evaluation.status())
+}
+
+pub fn objectives(
+    r: &Report,
+    p: &Latency,
+    min_success_pct: f64,
+    min_tokens_per_second: Option<u32>,
+) -> Vec<Objective> {
+    let success = 100. * f64::from(r.succeeded) / f64::from(r.workload.requests);
+    let mut objectives = vec![Objective::new(
+        "success_pct",
+        Some(success),
+        true,
+        min_success_pct,
+        true,
+    )];
+    let end = r.end_to_end_ms.as_ref();
+    for (metric, value, limit, count) in [
+        (
+            "first_p95_ms",
+            r.first_output_ms.as_ref().map(|d| d.p95),
+            p.max_first_ms,
+            20,
+        ),
+        ("end_p95_ms", end.map(|d| d.p95), p.max_end_ms, 20),
+        ("end_p99_ms", end.and_then(|d| d.p99), p.max_p99_ms, 100),
+    ] {
+        if let Some(limit) = limit {
+            objectives.push(Objective::new(
+                metric,
+                value,
+                false,
+                f64::from(limit),
+                r.succeeded >= count,
+            ));
+        }
+    }
+    if let Some(limit) = min_tokens_per_second {
+        objectives.push(Objective::new(
+            "tokens_per_second",
+            r.tokens_per_second,
+            true,
+            f64::from(limit),
+            true,
+        ));
+    }
+    objectives
 }

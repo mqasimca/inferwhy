@@ -1,3 +1,4 @@
+mod capacity;
 mod dashboard;
 mod engine;
 mod explain;
@@ -66,6 +67,15 @@ enum Action {
         file: PathBuf,
         #[command(flatten)]
         policy: slo::Policy,
+    },
+    /// Find the highest offered rate and smallest cap meeting latency targets
+    Capacity {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        options: BenchOptions,
+        #[command(flatten)]
+        plan: capacity::Plan,
     },
     /// Recommend a client concurrency limit from repeated local benchmarks
     Tune {
@@ -234,6 +244,17 @@ fn document(data: &Report) -> Document<'_> {
     }
 }
 
+fn create_sweep_dir(path: &Path) -> Result<(), &'static str> {
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.create(path)
+        .map_err(|_| "cannot create sweep directory, choose a new writable path")
+}
+
 fn save(path: &Path, r: &Report) -> Result<(), &'static str> {
     let data = serde_json::to_vec_pretty(&document(r)).map_err(|_| "cannot serialize report")?;
     write_new(path, &data)
@@ -347,6 +368,13 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
             let r = load(&file)?;
             let base = policy.baseline.as_deref().map(load).transpose()?;
             return slo::finish(&r, &policy, base.as_ref(), json, None);
+        }
+        Action::Capacity {
+            target,
+            options,
+            plan,
+        } => {
+            return capacity::run(&target, &options, plan, json).await;
         }
         Action::Tune {
             target,

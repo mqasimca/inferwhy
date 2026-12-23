@@ -1,6 +1,6 @@
 # inferwhy
 
-How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline. [Watch a live test](#live-dashboard) or [check service objectives](#sustained-load-and-service-objectives).
+How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline. [Find a sustainable rate](#capacity-planning), [watch a live test](#live-dashboard) or [check service objectives](#sustained-load-and-service-objectives).
 
 ## Quick start
 
@@ -27,6 +27,27 @@ inferwhy report two.json --json
 ```
 
 Use `--port` to change the local port and `benchmark --model ID` to skip discovery when the server lists several models. Use `inferwhy gpu` to inspect the default NVIDIA device or `--gpu 1` to select another. Benchmarking works without GPU telemetry or server metrics. Disable polling with `--no-gpu --no-metrics`.
+
+## Capacity planning
+
+Use `inferwhy capacity` to answer two questions. What is the highest offered rate that meets your latency targets? What is the smallest client concurrency cap that sustains that rate?
+
+```sh
+inferwhy capacity --port 8080 --rates 4,5,6 --levels 1,2,4 \
+  --duration 6 --rounds 2 --max-tokens 16 \
+  --max-first-ms 150 --max-end-ms 500 --save-dir capacity-run
+```
+
+This command **sends synthetic traffic starting at the highest rate**. Choose a safe upper bound. At each rate it tries caps from smallest to largest. Each round uses the fixed arrival schedule and warmups from `load`. A skipped arrival, failed request or missed latency target rules out that pair immediately. The search stops when a pair passes every round. It leaves the server configuration unchanged.
+
+- Supply at least one limit in milliseconds for first-output p95 (`--max-first-ms`), end-to-end p95 (`--max-end-ms`) or end-to-end p99 (`--max-p99-ms`). Each round needs at least 20 successes for p95 or 100 for p99. Increase `--duration` for low rates.
+- Defaults are 1, 2, 4 and 8 requests per second, caps 1, 2 and 4, and two 20-second rounds. Up to 16 distinct rates and 16 distinct caps are supported. The full grid must fit within 100,000 scheduled requests, excluding warmups.
+- With `--json`, read `recommendation.rps` and `recommendation.concurrency`. A null recommendation exits with code 4. Each entry in `trials` includes failure counts and objective verdicts. If `at_rate_ceiling` is true, higher rates remain untested.
+- Use a new directory with `--save-dir`. It contains the summary in `capacity.json` and one ordinary load report per completed round. For example, replay the first trial with `inferwhy slo capacity-run/rps-6-c1-round-1.json --max-first-ms 150 --max-end-ms 500`.
+
+On a two-slot llama.cpp server, the example selected **5 requests/s with a cap of 2**. Both rounds completed 30/30 requests. Worst first-output p95 was 104.5 ms and worst end-to-end p95 was 363.7 ms. At 6 requests/s, cap 4 completed all 36 requests but first-output p95 rose to 398.3 ms. Lower caps skipped arrivals at that rate.
+
+The recommendation covers the specified rates, caps and workload. Completed requests per second includes drain time and can be lower than the offered rate. Confirm a short search with longer rounds and representative prompt and output lengths.
 
 ## Live dashboard
 
@@ -247,7 +268,7 @@ Each run uses two serial warmups, 20 measured requests and a 32-token output cap
 
 ## Reading the measurements
 
-- `benchmark` and `tune` replace completed requests up to the concurrency limit. `load` uses a fixed arrival schedule. Discovery and warmups are excluded in all three modes.
+- `benchmark` and `tune` replace completed requests up to the concurrency limit. `load`, `dashboard` and `capacity` use a fixed arrival schedule. Discovery and warmups are excluded.
 - First output starts at request dispatch and ends at the first nonempty content or reasoning delta. Role headers and empty chunks do not count. End-to-end time includes the final SSE `[DONE]` marker. Latency percentiles use nearest rank over successful requests.
 - Aggregate throughput divides successful completion tokens by elapsed wall time, including time spent on failures. Missing `usage.completion_tokens` on any successful request leaves token throughput unavailable. Chunk counts are unreliable token counts.
 - Decode time per token estimates the interval between first and last output divided by completion tokens minus one. Buffering and batching affect this estimate. Single-event streams lack a measurable interval.
@@ -258,7 +279,7 @@ Each run uses two serial warmups, 20 measured requests and a 32-token output cap
 
 The client connects only to HTTP on `127.0.0.1` with redirects and proxies disabled. Use a trusted local server since it controls its own logging and forwarding. Reports omit prompts, generated text, model IDs, paths and GPU identifiers. Saved files are created with owner-only permissions on Unix and existing files are never replaced. Use a separate record for model and hardware settings.
 
-`--json` works with every command. Benchmark and report exit nonzero on request failures. The test suite runs against fixtures and a temporary loopback server without a GPU or model.
+`--json` works with every command except the interactive dashboard. Benchmark and report exit nonzero on request failures. The test suite runs against fixtures and a temporary loopback server without a GPU or model.
 
 ```sh
 cargo fmt --check

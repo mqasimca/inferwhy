@@ -2,7 +2,7 @@ use crate::{BenchOptions, Target, engine, save};
 use clap::Args;
 use inferwhy::Report;
 use serde::Serialize;
-use std::{fs::DirBuilder, path::PathBuf};
+use std::path::PathBuf;
 
 #[derive(Args)]
 pub struct Plan {
@@ -138,14 +138,7 @@ pub async fn run(
         return Err("choose 2 to 16 distinct levels, each at most --requests");
     }
     if let Some(path) = &plan.save_dir {
-        let mut dir = DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
-        dir.create(path)
-            .map_err(|_| "cannot create sweep directory, choose a new writable path")?;
+        crate::create_sweep_dir(path)?;
     }
     let mut groups: Vec<Vec<Report>> = plan.levels.iter().map(|_| Vec::new()).collect();
     for round in 0..plan.rounds {

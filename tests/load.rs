@@ -270,3 +270,123 @@ fn rejects_unmatched_or_corrupt_paced_reports() -> Result {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn capacity_validates_the_entire_grid_before_discovery() -> Result {
+    for (args, message) in [
+        (vec![], "specify"),
+        (vec!["--max-end-ms", "1", "--levels", "2,2"], "distinct"),
+        (vec!["--max-first-ms", "2", "--rates", "3,1,3"], "distinct"),
+        (
+            vec!["--max-first-ms", "2", "--duration", "19"],
+            "20 scheduled",
+        ),
+        (
+            vec!["--max-p99-ms", "2", "--duration", "99"],
+            "100 scheduled",
+        ),
+        (vec!["--max-p99-ms", "2", "--duration", "3600"], "100000"),
+    ] {
+        let out = cli().arg("capacity").args(args).output()?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(message));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capacity_rejects_late_failures_and_stops_at_smallest_passing_cap() -> Result {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let server = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let i = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                // One failure in the second round, then fail all requests after four rounds.
+                if i == 25 || i >= 100 {
+                    "invalid"
+                } else {
+                    concat!(include_str!("fixtures/completion.sse"), "\n")
+                }
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = socket.local_addr()?.port().to_string();
+    let handle = tokio::spawn(async move { axum::serve(socket, server).await });
+    let dir = std::env::temp_dir().join(format!("inferwhy-capacity-{}-{port}", std::process::id()));
+    let command = || {
+        let mut cmd = cli();
+        cmd.args([
+            "capacity",
+            "--duration",
+            "1",
+            "--port",
+            &port,
+            "--warmup",
+            "0",
+            "--model",
+            "PRIVATE_MARKER",
+            "--no-gpu",
+            "--no-metrics",
+            "--max-first-ms",
+            "5000",
+            "--json",
+        ]);
+        cmd
+    };
+    let run = || {
+        command()
+            .args(["--rates", "20,25", "--levels", "8,4,6", "--save-dir"])
+            .arg(&dir)
+            .output()
+    };
+    let out = run()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_MARKER"));
+    let r: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(
+        r,
+        serde_json::from_slice::<Value>(&fs::read(dir.join("capacity.json"))?)?
+    );
+    assert_eq!(r["recommendation"], json!({"rps":25,"concurrency":6}));
+    assert_eq!(r["at_rate_ceiling"], true);
+    assert_eq!(r["trials"].as_array().map(Vec::len), Some(4));
+    assert_eq!(r["trials"][1]["passed"], false);
+    assert_eq!(r["trials"][1]["succeeded"], 24);
+    assert_eq!(run()?.status.code(), Some(1));
+    assert_eq!(calls.load(Ordering::SeqCst), 100);
+    assert!(
+        cli()
+            .arg("slo")
+            .arg(dir.join("rps-25-c6-round-2.json"))
+            .args(["--max-first-ms", "5000"])
+            .output()?
+            .status
+            .success()
+    );
+    let failed = command()
+        .args(["--rates", "20,25", "--levels", "4"])
+        .output()?;
+    assert_eq!(failed.status.code(), Some(4));
+    let r: Value = serde_json::from_slice(&failed.stdout)?;
+    assert_eq!(r["recommendation"], Value::Null);
+    assert_eq!(r["trials"].as_array().map(Vec::len), Some(2));
+    assert_eq!(r["trials"][1]["rps"], 20);
+    fs::remove_dir_all(dir)?;
+    handle.abort();
+    Ok(())
+}
+
+#[test]
+fn saved_latency_preserves_the_measured_value() -> Result {
+    let observed = 398.31989400000003_f64;
+    let stored = serde_json::to_vec(&observed)?;
+    assert_eq!(serde_json::from_slice::<f64>(&stored)?, observed);
+    Ok(())
+}
