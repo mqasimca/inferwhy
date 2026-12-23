@@ -179,6 +179,9 @@ struct BenchOptions {
 }
 
 fn load(path: &Path) -> Result<Report, &'static str> {
+    if !path.is_file() {
+        return Err("cannot read report");
+    }
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|f| f.take(65537).read_to_end(&mut bytes))
@@ -458,7 +461,7 @@ async fn run(cli: Cli) -> Result<ExitCode, &'static str> {
             return Ok(ExitCode::SUCCESS);
         }
     };
-    show(&report, json, || output::report(&report))?;
+    show(&document(&report), json, || output::report(&report))?;
     Ok(exit_status(report.failures.is_empty()))
 }
 

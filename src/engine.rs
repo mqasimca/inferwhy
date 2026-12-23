@@ -5,6 +5,7 @@ use inferwhy::{
     stream::{Sample, Stream},
     telemetry::Telemetry,
 };
+#[cfg(target_os = "linux")]
 use nvml_wrapper::Nvml;
 use reqwest::{Client, Response, redirect::Policy};
 use serde_json::{Value, json};
@@ -108,6 +109,12 @@ pub async fn request(client: &Client, port: u16, body: &Value) -> Result<Sample,
     stream.finish(start.elapsed())
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn gpu(_index: u32) -> Telemetry {
+    Telemetry::default()
+}
+
+#[cfg(target_os = "linux")]
 pub fn gpu(index: u32) -> Telemetry {
     let mut stats = Telemetry::default();
     if let Ok(n) = Nvml::init() {
@@ -176,6 +183,7 @@ pub async fn monitored<T>(
     live: Option<&crate::dashboard::Live>,
     run: impl AsyncFnOnce(Instant) -> Result<T, &'static str>,
 ) -> Result<(T, f64, Telemetry), &'static str> {
+    #[cfg(target_os = "linux")]
     let nvml = if b.no_gpu { None } else { Nvml::init().ok() };
     let metrics_client = client(1)?;
     let mut stats = Telemetry::default();
@@ -197,6 +205,7 @@ pub async fn monitored<T>(
         loop {
             tick.tick().await;
             let mut current = Telemetry::default();
+            #[cfg(target_os = "linux")]
             if let Some(nvml) = &nvml {
                 current.gpu(nvml, target.gpu);
             }

@@ -2,9 +2,11 @@
 
 How many requests can a local LLM serve before users start waiting longer for the first word? This Rust CLI measures streaming responses, samples server queues and NVIDIA GPU metrics, and compares saved runs offline. [Simulate mixed traffic](#simulate-mixed-traffic), [find a sustainable rate](#capacity-planning), [watch a live test](#live-dashboard) or [check service objectives](#sustained-load-and-service-objectives).
 
+[Installation and upgrades](docs/guide.md) · [Architecture](docs/guide.md#architecture) · [CLI and JSON contracts](docs/contracts.json) · [Performance and reliability study](docs/study.md)
+
 ## Quick start
 
-Download the [Linux x86-64 release and SHA-256 checksum](https://github.com/mqasimca/inferwhy/releases/latest) or build with stable Rust on Linux.
+Download a [release and its SHA-256 checksums](https://github.com/mqasimca/inferwhy/releases/latest) for Linux x86-64 or ARM64, Apple Silicon macOS or Windows x86-64. NVIDIA GPU sampling is available on Linux. You can also build from a checkout with stable Rust.
 
 ```sh
 cargo install --locked --path .
@@ -390,7 +392,8 @@ The client connects only to HTTP on `127.0.0.1` with redirects and proxies disab
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-scripts/package.sh
+python3 scripts/package.py
+python3 tests/contracts.py
 ```
 
-The packaging script builds a Linux x86-64 archive and SHA-256 checksum under `target/dist`. It requires Bash, Python 3 and GNU tar.
+The packaging script requires Python 3.11 or later and builds a native archive and SHA-256 checksum under `target/dist`. Windows users can run the scripts with `python`.

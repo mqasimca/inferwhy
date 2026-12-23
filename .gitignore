@@ -5,3 +5,4 @@
 .env*
 !/docs/capacity/grid.json
 !/docs/capacity/extended.json
+!/docs/contracts.json

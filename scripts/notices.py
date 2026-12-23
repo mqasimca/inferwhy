@@ -1,12 +1,14 @@
-"""Collect dependency notices from Cargo's locked Linux build inputs."""
+"""Collect dependency notices from Cargo's locked native build inputs."""
 import json
 from pathlib import Path
 import subprocess
 import sys
 
+host = next(line.split()[1] for line in subprocess.check_output(
+    ["rustc", "-vV"], text=True).splitlines() if line.startswith("host:"))
 metadata = subprocess.check_output([
     "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
-    "--filter-platform", "x86_64-unknown-linux-gnu",
+    "--filter-platform", host,
 ])
 for package in json.loads(metadata)["packages"]:
     if package["source"] is None:

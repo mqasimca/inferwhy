@@ -1,0 +1,405 @@
+{
+  "major": 1,
+  "exit_codes": {
+    "0": "success",
+    "1": "operation or workload failed",
+    "2": "invalid CLI arguments",
+    "3": "regression",
+    "4": "objective or drill failed",
+    "130": "dashboard cancelled"
+  },
+  "commands": {
+    "doctor": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--json"
+      ],
+      "json_stdout": true,
+      "fields": {
+        "models": "int",
+        "telemetry": "object"
+      }
+    },
+    "benchmark": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--model",
+        "--max-tokens",
+        "--warmup",
+        "--prompt-repeats",
+        "--timeout",
+        "--no-gpu",
+        "--no-metrics",
+        "--requests",
+        "--concurrency",
+        "--save",
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": 1,
+      "fields": {
+        "workload": "object",
+        "succeeded": "int",
+        "failures": "object",
+        "wall_ms": "num",
+        "first_output_ms": "object?",
+        "end_to_end_ms": "object?",
+        "decode_ms_per_token": "object?",
+        "output_tokens": "int?",
+        "tokens_per_second": "num?",
+        "requests_per_second": "num",
+        "telemetry": "object",
+        "histogram_upper_bounds_ms": "array",
+        "advice": "array"
+      }
+    },
+    "resilience": {
+      "options": [
+        "--fault",
+        "--failures",
+        "--recovery-probes",
+        "--timeout-ms",
+        "--interval-ms",
+        "--restore-delay-ms",
+        "--max-recovery-ms",
+        "--save",
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": "inferwhy.resilience.v1",
+      "fields": {
+        "version": "str",
+        "settings": "object",
+        "scenarios": "array",
+        "passed": "bool"
+      }
+    },
+    "simulate": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--profile",
+        "--arrival",
+        "--rps",
+        "--duration",
+        "--seed",
+        "--concurrency",
+        "--model",
+        "--warmup",
+        "--timeout",
+        "--no-gpu",
+        "--no-metrics",
+        "--plan-only",
+        "--save-dir",
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": "inferwhy.simulation.v1",
+      "fields": {
+        "version": "str",
+        "settings": "object",
+        "warmup": "int",
+        "timeout_seconds": "int",
+        "wall_ms": "num",
+        "completed_per_second": "num",
+        "burst_drain_ms": "num?",
+        "overall": "object",
+        "by_class": "object",
+        "by_phase": "object",
+        "telemetry": "object",
+        "histogram_upper_bounds_ms": "array"
+      },
+      "plan_only": {
+        "schema": "inferwhy.schedule.v1",
+        "fields": {
+          "settings": "object",
+          "events": "array"
+        }
+      }
+    },
+    "load": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--model",
+        "--max-tokens",
+        "--warmup",
+        "--prompt-repeats",
+        "--timeout",
+        "--no-gpu",
+        "--no-metrics",
+        "--duration",
+        "--rps",
+        "--concurrency",
+        "--save",
+        "--min-success-pct",
+        "--max-first-ms",
+        "--json",
+        "--max-end-ms",
+        "--max-p",
+        "--min-tokens-per-second",
+        "--baseline",
+        "--max-latency-increase",
+        "--max-throughput-drop",
+        "--markdown"
+      ],
+      "json_stdout": true,
+      "schema": 2,
+      "fields": {
+        "workload": "object",
+        "succeeded": "int",
+        "failures": "object",
+        "wall_ms": "num",
+        "first_output_ms": "object?",
+        "end_to_end_ms": "object?",
+        "decode_ms_per_token": "object?",
+        "output_tokens": "int?",
+        "tokens_per_second": "num?",
+        "requests_per_second": "num",
+        "telemetry": "object",
+        "histogram_upper_bounds_ms": "array",
+        "schedule": "object",
+        "passed": "bool",
+        "objectives": "array",
+        "regression": "object?",
+        "comparison_error": "str?"
+      }
+    },
+    "dashboard": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--model",
+        "--max-tokens",
+        "--warmup",
+        "--prompt-repeats",
+        "--timeout",
+        "--no-gpu",
+        "--no-metrics",
+        "--duration",
+        "--rps",
+        "--concurrency",
+        "--save",
+        "--min-success-pct",
+        "--max-first-ms",
+        "--json",
+        "--max-end-ms",
+        "--max-p",
+        "--min-tokens-per-second",
+        "--baseline",
+        "--max-latency-increase",
+        "--max-throughput-drop",
+        "--markdown"
+      ],
+      "json_stdout": false
+    },
+    "slo": {
+      "options": [
+        "--min-success-pct",
+        "--max-first-ms",
+        "--max-end-ms",
+        "--max-p",
+        "--min-tokens-per-second",
+        "--baseline",
+        "--max-latency-increase",
+        "--max-throughput-drop",
+        "--markdown",
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": [
+        1,
+        2
+      ],
+      "fields": {
+        "workload": "object",
+        "succeeded": "int",
+        "failures": "object",
+        "wall_ms": "num",
+        "first_output_ms": "object?",
+        "end_to_end_ms": "object?",
+        "decode_ms_per_token": "object?",
+        "output_tokens": "int?",
+        "tokens_per_second": "num?",
+        "requests_per_second": "num",
+        "telemetry": "object",
+        "histogram_upper_bounds_ms": "array",
+        "passed": "bool",
+        "objectives": "array",
+        "regression": "object?",
+        "comparison_error": "str?"
+      }
+    },
+    "capacity-report": {
+      "options": [
+        "--markdown",
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": "inferwhy.capacity-report.v1",
+      "fields": {
+        "rates": "array",
+        "levels": "array",
+        "duration_seconds": "int",
+        "rounds": "int",
+        "targets": "object",
+        "recommendation": "object?",
+        "at_rate_ceiling": "bool",
+        "trials": "array",
+        "workload": "object",
+        "reporter_version": "str",
+        "rerun_argv": "array"
+      }
+    },
+    "capacity": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--model",
+        "--max-tokens",
+        "--warmup",
+        "--prompt-repeats",
+        "--timeout",
+        "--no-gpu",
+        "--no-metrics",
+        "--rates",
+        "--levels",
+        "--duration",
+        "--rounds",
+        "--max-first-ms",
+        "--max-end-ms",
+        "--json",
+        "--max-p",
+        "--save-dir"
+      ],
+      "json_stdout": true,
+      "fields": {
+        "rates": "array",
+        "levels": "array",
+        "duration_seconds": "int",
+        "rounds": "int",
+        "targets": "object",
+        "recommendation": "object?",
+        "at_rate_ceiling": "bool",
+        "trials": "array"
+      }
+    },
+    "tune": {
+      "options": [
+        "--port",
+        "--gpu",
+        "--model",
+        "--max-tokens",
+        "--warmup",
+        "--prompt-repeats",
+        "--timeout",
+        "--no-gpu",
+        "--no-metrics",
+        "--levels",
+        "--requests",
+        "--rounds",
+        "--max-first-ms",
+        "--save-dir",
+        "--json"
+      ],
+      "json_stdout": true,
+      "fields": {
+        "rounds": "int",
+        "requests_per_level_per_round": "int",
+        "max_first_ms": "int?",
+        "levels": "array",
+        "recommended_concurrency": "int?"
+      }
+    },
+    "check": {
+      "options": [
+        "--max-latency-increase",
+        "--max-throughput-drop",
+        "--json"
+      ],
+      "json_stdout": true,
+      "fields": {
+        "passed": "bool",
+        "regressions": "array",
+        "max_latency_increase_percent": "int",
+        "max_throughput_drop_percent": "int",
+        "comparison": "object"
+      }
+    },
+    "gpu": {
+      "options": [
+        "--gpu",
+        "--json"
+      ],
+      "json_stdout": true,
+      "fields": {
+        "server_samples": "int",
+        "gpu_samples": "int",
+        "peak_waiting": "int?",
+        "peak_running": "int?",
+        "peak_kv_percent": "num?",
+        "peak_gpu_busy_percent": "int?",
+        "peak_vram_percent": "num?",
+        "peak_power_w": "num?"
+      }
+    },
+    "explain": {
+      "options": [
+        "--baseline",
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": 1,
+      "fields": {
+        "report": "object",
+        "comparison": "object?",
+        "throughput_scaling_percent": "num?",
+        "recommended_concurrency": "int?",
+        "findings": "array",
+        "limitations": "array"
+      }
+    },
+    "report": {
+      "options": [
+        "--json"
+      ],
+      "json_stdout": true,
+      "schema": [
+        1,
+        2
+      ],
+      "fields": {
+        "workload": "object",
+        "succeeded": "int",
+        "failures": "object",
+        "wall_ms": "num",
+        "first_output_ms": "object?",
+        "end_to_end_ms": "object?",
+        "decode_ms_per_token": "object?",
+        "output_tokens": "int?",
+        "tokens_per_second": "num?",
+        "requests_per_second": "num",
+        "telemetry": "object",
+        "histogram_upper_bounds_ms": "array",
+        "advice": "array"
+      }
+    },
+    "compare": {
+      "options": [
+        "--json"
+      ],
+      "json_stdout": true,
+      "fields": {
+        "baseline_concurrency": "int",
+        "candidate_concurrency": "int",
+        "first_output_p95_change_percent": "num?",
+        "end_to_end_p95_change_percent": "num?",
+        "tokens_per_second_change_percent": "num?",
+        "requests_per_second_change_percent": "num?",
+        "warnings": "array"
+      }
+    }
+  }
+}

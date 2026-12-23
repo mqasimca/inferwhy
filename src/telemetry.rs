@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use nvml_wrapper::Nvml;
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +100,7 @@ impl Telemetry {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub fn gpu(&mut self, nvml: &Nvml, index: u32) {
         let Ok(gpu) = nvml.device_by_index(index) else {
             return;

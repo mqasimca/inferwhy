@@ -237,8 +237,8 @@ pub async fn run(
         return Err("dashboard needs an interactive terminal. Use load for redirected output");
     }
     let count = plan.planned().ok_or("invalid schedule")?;
-    let mut terminal = ratatui::try_init().map_err(|_| "cannot initialize terminal")?;
     let _guard = Restore;
+    let mut terminal = ratatui::try_init().map_err(|_| "cannot initialize terminal")?;
     let live = Live::default();
     let observer = live.clone();
     let mut job = tokio::spawn(async move {
